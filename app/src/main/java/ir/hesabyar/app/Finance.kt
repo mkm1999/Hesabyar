@@ -63,6 +63,7 @@ internal enum class Kind(val title: String, val direction: Int) {
     val personAllowed get() = categoryAllowed || personRequired
     val categoryAllowed get() = this == INCOME || this == EXPENSE
     val sharedSettlement get() = this == SHARED_PAY || this == SHARED_RECEIVE
+    val canSkipAccount get() = personRequired || sharedSettlement || this == SHARED_EXPENSE
 }
 internal enum class Frequency(val title: String) {
     DAILY("روزانه"), WEEKLY("هفتگی"), MONTHLY("ماهانه"), YEARLY("سالانه");
@@ -104,7 +105,8 @@ internal data class Entry(
     val charge: Long = 0,
     val occurrence: String? = null,
     val receipt: Boolean = false,
-    val shared: SharedExpense? = null
+    val shared: SharedExpense? = null,
+    val skipAccount: Boolean = false
 ) {
     val income get() = if (kind == Kind.INCOME) amount else 0
     val expense get() = when (kind) {
@@ -113,7 +115,12 @@ internal data class Entry(
         Kind.SHARED_EXPENSE -> shared?.ownShare ?: 0
         else -> 0
     }
-    val accountDelta get() = if (kind == Kind.SHARED_EXPENSE && shared?.payer == "") -amount else amount * kind.direction
+    val accountDelta get() = when {
+        skipAccount -> 0L
+        kind == Kind.SHARED_EXPENSE && shared?.payer == "" -> -amount
+        else -> amount * kind.direction
+    }
+    val sharedSettlementDelta get() = -amount * kind.direction
     val people get() = shared?.shares?.keys?.filter(String::isNotEmpty) ?: listOfNotNull(person.takeIf(String::isNotEmpty))
     fun cashFlow(accountId: String): Long = when {
         kind != Kind.TRANSFER -> if (accountId.isEmpty() || account == accountId) accountDelta else 0
@@ -138,7 +145,9 @@ internal data class Record(
     val quantity: Int = 0,
     val color: Int = 0,
     val icon: String = "",
-    val inactive: Boolean = false
+    val inactive: Boolean = false,
+    val cardNumber: String = "",
+    val iban: String = ""
 )
 internal data class OpenItem(val entry: Entry, val remaining: Long)
 internal data class LoanPart(val index: Int, val due: Long, val principal: Long, val fee: Long, val paid: Long, val feePaid: Long) {
@@ -170,7 +179,7 @@ internal class Ledger(val records: List<Record>, val entries: List<Entry>) {
                     if (person.isNotEmpty()) balances.merge(person, share, Math::addExact)
                 }
                 receipt != null -> balances.merge(receipt.payer, -receipt.ownShare, Math::addExact)
-                entry.kind.sharedSettlement -> balances.merge(entry.person, -entry.accountDelta, Math::addExact)
+                entry.kind.sharedSettlement -> balances.merge(entry.person, entry.sharedSettlementDelta, Math::addExact)
             }
         }
         return balances

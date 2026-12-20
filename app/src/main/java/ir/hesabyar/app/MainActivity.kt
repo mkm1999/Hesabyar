@@ -39,6 +39,9 @@ class MainActivity : Activity() {
     internal var hidden = false
     internal var unlocked = false
     private var relockOnResume = false
+    private var automaticBiometric: (() -> Unit)? = null
+    private var automaticBiometricAttempted = false
+    internal var biometricRequest: android.os.CancellationSignal? = null
     internal var pendingReceipt: ((ByteArray) -> Unit)? = null
     internal var pendingFile: ((android.net.Uri) -> Unit)? = null
     internal var pendingMessage: String? = null
@@ -93,6 +96,8 @@ class MainActivity : Activity() {
     }
     override fun onStop() {
         super.onStop()
+        automaticBiometric = null
+        cancelBiometricPrompt()
         if (pendingFile == null && pendingReceipt == null && (prefs.contains("pass_hash") || prefs.getBoolean("biometric", false))) {
             unlocked = false
             relockOnResume = true
@@ -105,7 +110,27 @@ class MainActivity : Activity() {
             recreate()
         }
     }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) startAutomaticBiometric()
+    }
+
+    internal fun offerAutomaticBiometric(openPrompt: () -> Unit) {
+        if (automaticBiometricAttempted) return
+        automaticBiometric = openPrompt
+        window.decorView.post(::startAutomaticBiometric)
+    }
+
+    private fun startAutomaticBiometric() {
+        if (unlocked || isFinishing || isDestroyed || !hasWindowFocus()) return
+        val openPrompt = automaticBiometric ?: return
+        automaticBiometric = null
+        automaticBiometricAttempted = true
+        openPrompt()
+    }
+
     override fun onDestroy() {
+        cancelBiometricPrompt()
         openModals.toList().asReversed().forEach { it.dismiss() }
         io.execute { store.close() }
         io.shutdown()
@@ -265,12 +290,18 @@ class MainActivity : Activity() {
         val person = if (page == "اشخاص") ledger.record(personId) else null
         val primary = person == null && page in listOf("خانه", "تراکنش‌ها", "حساب‌ها", "اشخاص", "گزارش‌ها", "بیشتر")
         val header = row().apply { setPadding(dp(20), dp(10), dp(20), dp(6)); gravity = Gravity.CENTER_VERTICAL }
+        if (!primary) {
+            val back = iconButton(Symbol.BACK, "بازگشت") { goBackInApp() }
+            val position = back.layoutParams as LinearLayout.LayoutParams
+            position.marginEnd = position.marginStart
+            position.marginStart = 0
+            header.addView(back, position)
+        }
         val heading = column()
         heading.addView(text(person?.name ?: if (page == "خانه") "حساب‌یار" else page, 25, ui.ink, true))
         if (page == "خانه") heading.addView(text(month(today()), 13, ui.muted))
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-        if (!primary) header.addView(iconButton(Symbol.BACK, "بازگشت") { goBackInApp() })
-        else {
+        if (primary) {
             if (page == "خانه") header.addView(iconButton(if (hidden) Symbol.EYE_OFF else Symbol.EYE, "تغییر نمایش مبالغ") {
                 hidden = !hidden
                 prefs.edit().putBoolean("hide", hidden).apply()

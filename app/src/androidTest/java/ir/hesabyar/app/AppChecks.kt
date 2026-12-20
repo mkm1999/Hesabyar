@@ -222,6 +222,57 @@ class AppChecks : Instrumentation() {
             store.restore(backup)
             check(store.snapshot().let { it.entries == beforeBackup.entries && it.totals(day) == beforeBackup.totals(day) })
         } }
+        case("ثبت تاریخی بدون گردش بانکی") { withStore { store ->
+            val person = Record(RecordType.PERSON, name = "شخص تاریخی")
+            val bank = Record(RecordType.ACCOUNT, name = "حساب امروز", amount = 4000, day = today())
+            store.save(person)
+            store.save(bank)
+            val day = today() - 3
+            fun entry(kind: Kind, amount: Long, ref: String = "") = Entry(kind = kind, amount = amount, day = day,
+                account = "", person = person.id, ref = ref, skipAccount = true)
+            val lent = entry(Kind.LEND, 1000)
+            val borrowed = entry(Kind.BORROW, 700)
+            store.save(lent)
+            store.save(borrowed)
+            store.save(entry(Kind.COLLECT, 400, lent.id))
+            store.save(entry(Kind.REPAY, 200, borrowed.id))
+            reject { store.save(lent.copy(account = bank.id)) }
+            reject { store.save(entry(Kind.EXPENSE, 100)) }
+            store.save(Entry(kind = Kind.SHARED_EXPENSE, amount = 600, day = day, account = "",
+                shared = SharedExpense("", mapOf("" to 250L, person.id to 350L)), skipAccount = true))
+            store.save(entry(Kind.SHARED_RECEIVE, 100), expectedSharedBalance = 350)
+            store.save(entry(Kind.SHARED_PAY, 30), expectedSharedBalance = 250)
+            val historical = store.snapshot()
+            check(historical.balances()[bank.id] == 4000L)
+            check(historical.entries.all { it.cashFlow("") == 0L && it.account.isEmpty() })
+            check(historical.openItems().associate { it.entry.kind to it.remaining } == mapOf(Kind.LEND to 600L, Kind.BORROW to 500L))
+            check(historical.sharedBalances()[person.id] == 280L)
+            check(historical.entries.sumOf(Entry::expense) == 250L)
+            store.restore(store.archive())
+            check(store.snapshot().entries == historical.entries)
+            store.save(entry(Kind.COLLECT, 100, lent.id).copy(day = today(), account = bank.id, skipAccount = false))
+            check(store.snapshot().balances()[bank.id] == 4100L)
+        } }
+        case("شماره کارت و شبا، ویرایش و بازیابی سازگار") { withStore { store ->
+            val person = Record(RecordType.PERSON, name = "شخص آزمایشی")
+            store.save(person)
+            check(store.snapshot().record(person.id) == person)
+            val card = normalizeCardNumber("۰۰۰۰-۱۱۱۱-٢٢٢٢-٣٣٣٣")
+            val iban = normalizeIban(" ir۰۰۱۱ ۲۲۳۳ ۴۴۵۵ ۶۶۷۷ ۸۸۹۹ ۰۰۱۱ ")
+            check(card == "0000111122223333" && iban == "IR001122334455667788990011")
+            check(normalizeIban("001122334455667788990011") == iban)
+            check(normalizeIban("") == "" && normalizeCardNumber(" ") == "")
+            check(bankClipboardData("شماره شبا", iban).description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+            reject { normalizeCardNumber("1234") }
+            reject { normalizeIban("DE001122334455667788990011") }
+            val withDetails = person.copy(cardNumber = card, iban = iban)
+            store.save(withDetails)
+            val archive = store.archive()
+            store.save(person)
+            check(store.snapshot().record(person.id) == person)
+            store.restore(archive)
+            check(store.snapshot().record(person.id) == withDetails)
+        } }
         case("جداکنندهٔ مبلغ برای اعداد فارسی و انگلیسی") {
             check(groupFinancialInput("-١۲34567.89", false) == "-۱٬۲۳۴٬۵۶۷٫۸۹")
             check(groupFinancialInput("۱٬۲۳۴٬۵۶۷٫۸۹", true) == "1,234,567.89")
@@ -286,7 +337,8 @@ class AppChecks : Instrumentation() {
                     val textPosition = IntArray(2).also(label::getLocationOnScreen)
                     check(kotlin.math.abs(iconPosition[0] + icon.width / 2 - textPosition[0] - label.width / 2) <= 1)
                     check(label.gravity == android.view.Gravity.CENTER)
-                    val person = Record(RecordType.PERSON, name = "شخص آزمون", detail = "همراه")
+                    val person = Record(RecordType.PERSON, name = "شخص آزمون", detail = "همراه",
+                        cardNumber = "0000111122223333", iban = "IR001122334455667788990011")
                     val entry = Entry(kind = Kind.INCOME, amount = 12_340, account = "cash-default",
                         person = person.id, description = "رسید آزمون")
                     activity.ledger = Ledger(activity.ledger.records + person, listOf(entry))
@@ -300,6 +352,22 @@ class AppChecks : Instrumentation() {
                     check(person.name !in texts(searchResults))
                     check(views(searchResults).first { it.contentDescription == "مشاهدهٔ شخص ${person.detail}" }.performClick())
                     check(texts(activity.window.decorView).containsAll(listOf(person.name, "تاریخچه تراکنش‌ها", entry.description)))
+                    val personRoot = activity.window.decorView
+                    check(texts(personRoot).containsAll(listOf("شماره کارت", "شماره شبا")))
+                    val clipboard = activity.getSystemService(android.content.ClipboardManager::class.java)
+                    val previousClip = clipboard.primaryClip
+                    try {
+                        val copyCard = views(personRoot).first { it.contentDescription == "کپی شماره کارت" }
+                        check(texts(copyCard).isEmpty() && views(copyCard).any { it is Glyph })
+                        check(copyCard.performClick())
+                        check(clipboard.primaryClip?.getItemAt(0)?.text == person.cardNumber)
+                        val copyIban = views(personRoot).first { it.contentDescription == "کپی شماره شبا" }
+                        check(texts(copyIban).isEmpty() && views(copyIban).any { it is Glyph })
+                        check(copyIban.performClick())
+                        check(clipboard.primaryClip?.getItemAt(0)?.text == person.iban)
+                    } finally {
+                        if (previousClip == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(previousClip)
+                    }
                     activity.reportType = 5
                     activity.go("گزارش‌ها")
                     val name = views(activity.window.decorView).filterIsInstance<TextView>().first { it.text == person.detail }
@@ -334,7 +402,16 @@ class AppChecks : Instrumentation() {
                     fun shares() = views(expenseRoot).filterIsInstance<android.widget.EditText>()
                         .filter { it.hint.toString().startsWith("سهم ") }.map { it.text.toString().asciiDigits() }.toList()
                     check(shares() == listOf("450", "450"))
-                    check(views(expenseRoot).none { it is android.widget.CheckBox })
+                    val skip = views(expenseRoot).filterIsInstance<android.widget.CheckBox>()
+                        .single { it.text == "روی حساب اعمال نشود" }
+                    check(!skip.isChecked)
+                    skip.performClick()
+                    check(skip.isChecked)
+                    val accountLabel = views(expenseRoot).filterIsInstance<TextView>().first { it.text == "حساب پرداخت" }
+                    check((accountLabel.parent as View).visibility == View.GONE)
+                    skip.performClick()
+                    check((accountLabel.parent as View).visibility == View.VISIBLE)
+                    check(texts(accountLabel.parent as View).contains("انتخاب کنید"))
                     val initialSplit = inputs.first { it.hint.toString().startsWith("سهم من") }
                     check(initialSplit.isEnabled)
                     initialSplit.setText("500")

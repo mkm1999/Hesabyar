@@ -24,7 +24,10 @@ internal fun validate(ledger: Ledger) {
         when (record.type) {
             RecordType.ACCOUNT -> require(record.amount in -MONEY_LIMIT..MONEY_LIMIT)
             RecordType.CATEGORY -> require(Kind.valueOf(record.mode).categoryAllowed)
-            RecordType.PERSON -> Unit
+            RecordType.PERSON -> {
+                require(normalizeCardNumber(record.cardNumber) == record.cardNumber) { "قالب ذخیرهٔ شماره کارت معتبر نیست." }
+                require(normalizeIban(record.iban) == record.iban) { "قالب ذخیرهٔ شماره شبا معتبر نیست." }
+            }
             RecordType.BUDGET -> {
                 positive(record.amount)
                 require(record.day == PersianDate.month(record.day) && budgetKeys.add(record.day to record.link)) {
@@ -87,7 +90,10 @@ internal fun validate(ledger: Ledger) {
             checkDay(entry.day)
             require(entry.minute in 0..1439) { "ساعت تراکنش معتبر نیست." }
             val paidBySomeoneElse = entry.kind == Kind.SHARED_EXPENSE && entry.shared?.payer?.isNotEmpty() == true
-            if (paidBySomeoneElse) require(entry.account.isEmpty()) { "برای پرداخت شخص دیگر حساب بانکی انتخاب نمی‌شود." }
+            require(!entry.skipAccount || entry.kind.canSkipAccount && !paidBySomeoneElse) {
+                "این تراکنش از گزینهٔ «روی حساب اعمال نشود» پشتیبانی نمی‌کند."
+            }
+            if (paidBySomeoneElse || entry.skipAccount) require(entry.account.isEmpty()) { "برای این تراکنش نباید حساب انتخاب شود." }
             else {
                 checkLink(entry.account, RecordType.ACCOUNT)
                 require(entry.day >= ledger.record(entry.account)!!.day) { "تاریخ تراکنش قبل از افتتاح حساب است." }

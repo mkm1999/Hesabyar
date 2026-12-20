@@ -20,6 +20,16 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
         else -> null
     }
     val phone = if (type == RecordType.PERSON) form.field("تلفن اختیاری", old.mode, InputType.TYPE_CLASS_PHONE) else null
+    val cardNumber = if (type == RecordType.PERSON)
+        form.field("شماره کارت اختیاری", number(old.cardNumber), InputType.TYPE_CLASS_NUMBER).apply {
+            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩ -")
+            setRawInputType(InputType.TYPE_CLASS_NUMBER)
+            textDirection = android.view.View.TEXT_DIRECTION_LTR
+        } else null
+    val iban = if (type == RecordType.PERSON)
+        form.field("شماره شبا اختیاری", number(old.iban), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS).apply {
+            textDirection = android.view.View.TEXT_DIRECTION_LTR
+        } else null
     val link = when (type) {
         RecordType.BUDGET -> form.select("دسته هزینه", listOf("" to "بودجهٔ کل") + categoryChoices(Kind.EXPENSE), old.link)
         RecordType.CHEQUE -> personSelect(form, "شخص مرتبط", listOf(PersonOption("", "", "انتخاب نشده")) + personOptions(), old.link)
@@ -72,7 +82,9 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
             extra = direction?.value ?: if (fee != null) fee.text.toString().ifBlank { "0" }.let { parseMoney(it) } else old.extra,
             quantity = quantityValue ?: if (type == RecordType.RULE && (previous == null || d != old.day))
                 PersianDate.parts(d).day else old.quantity,
-            color = color?.value ?: 0, icon = icon?.value ?: old.icon)
+            color = color?.value ?: 0, icon = icon?.value ?: old.icon,
+            cardNumber = cardNumber?.text?.toString()?.let(::normalizeCardNumber) ?: old.cardNumber,
+            iban = iban?.text?.toString()?.let(::normalizeIban) ?: old.iban)
         require(selected.name.isNotBlank()) { "نام را وارد کنید." }
         if (type == RecordType.CHEQUE && selected.mode == chequeModes[1] && previous?.mode != chequeModes[1]) {
             chooseChequeClearance(selected, form = form)

@@ -242,6 +242,7 @@ internal fun MainActivity.showLock() {
     val pass = fields.field("رمز برنامه", type = passwordInput)
     panel.addView(fields.layout, LinearLayout.LayoutParams(-1, -2))
     fun unlock() {
+        cancelBiometricPrompt()
         prefs.edit().remove("failures").remove("lock_until").apply()
         unlocked = true
         refreshAsync()
@@ -262,24 +263,46 @@ internal fun MainActivity.showLock() {
         }
     }
     panel.addView(button, LinearLayout.LayoutParams(-1, -2))
-    if (prefs.getBoolean("biometric", false)) {
+    val biometric = prefs.getBoolean("biometric", false)
+    fun openBiometric() = promptBiometric(usePassword = { pass.requestFocus() }, unlock = ::unlock)
+    if (biometric) {
         space(panel)
-        panel.addView(action("بازکردن بیومتریک") { promptBiometric(::unlock) }, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(action("بازکردن بیومتریک", click = ::openBiometric), LinearLayout.LayoutParams(-1, -2))
     }
     root.addView(panel, LinearLayout.LayoutParams(-1, -2))
     setContentView(root)
+    if (biometric) offerAutomaticBiometric(::openBiometric)
 }
-internal fun MainActivity.promptBiometric(unlock: () -> Unit) {
+internal fun MainActivity.cancelBiometricPrompt() {
+    val request = biometricRequest
+    biometricRequest = null
+    request?.cancel()
+}
+
+internal fun MainActivity.promptBiometric(usePassword: (() -> Unit)? = null, unlock: () -> Unit) {
+    if (biometricRequest != null || isDestroyed || isFinishing) return
     if (Build.VERSION.SDK_INT >= 30 && getSystemService(BiometricManager::class.java)
             .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) != BiometricManager.BIOMETRIC_SUCCESS) {
         toast("ابتدا اثر انگشت یا بیومتریک امن را در تنظیمات دستگاه ثبت کنید."); return
     }
+    val request = CancellationSignal()
+    fun finishRequest(): Boolean {
+        if (biometricRequest !== request) return false
+        biometricRequest = null
+        return !isDestroyed && !isFinishing
+    }
     val builder = BiometricPrompt.Builder(this).setTitle("بازکردن حساب‌یار")
-        .setNegativeButton("انصراف", mainExecutor) { _, _ -> }
+        .setNegativeButton(if (usePassword == null) "انصراف" else "ورود با رمز", mainExecutor) { _, _ ->
+            if (finishRequest()) usePassword?.invoke()
+        }
     if (Build.VERSION.SDK_INT >= 30) builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-    builder.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = unlock()
+    biometricRequest = request
+    builder.build().authenticate(request, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+            if (finishRequest()) unlock()
+        }
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+            if (!finishRequest()) return
             if (errorCode !in setOf(5, 10, 13)) toast(errString?.toString() ?: "بیومتریک در دسترس نیست.")
         }
     })

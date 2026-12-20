@@ -50,7 +50,7 @@ internal class Palette(val night: Boolean, val theme: ColorTheme) {
         c("#6C4B96", "#DEB9FF"),
         c("#8C591C", "#F8C276"), negative, c("#527324", "#C8E68E"))
 }
-internal enum class Symbol { HOME, LIST, ACCOUNT, PEOPLE, CHART, MORE, SEARCH, EYE, EYE_OFF, PLUS, BACK, ARROW, CALENDAR, LOCK, IN, OUT, TRANSFER, CLOSE, LEFT, RIGHT }
+internal enum class Symbol { HOME, LIST, ACCOUNT, PEOPLE, CHART, MORE, SEARCH, EYE, EYE_OFF, PLUS, BACK, ARROW, CALENDAR, LOCK, IN, OUT, TRANSFER, CLOSE, LEFT, RIGHT, COPY }
 @android.annotation.SuppressLint("ViewConstructor") // Icons are constructed with an explicit symbol and tint.
 internal class Glyph(host: MainActivity, private val symbol: Symbol, color: Int) : View(host) {
     private val path = Path()
@@ -108,6 +108,7 @@ internal class Glyph(host: MainActivity, private val symbol: Symbol, color: Int)
             Symbol.OUT -> { p(7, 17, 17, 7, 17, 14); p(17, 7, 10, 7) }
             Symbol.TRANSFER -> { p(4, 8, 19, 8, 15, 4); p(20, 16, 5, 16, 9, 20) }
             Symbol.CLOSE -> { p(6, 6, 18, 18); p(18, 6, 6, 18) }
+            Symbol.COPY -> { p(5, 16, 3, 16, 3, 3, 16, 3, 16, 5); box(8, 8, 21, 21) }
             Symbol.LEFT -> p(14, 6, 8, 12, 14, 18)
             Symbol.RIGHT -> p(10, 6, 16, 12, 10, 18)
         }
@@ -420,6 +421,33 @@ internal class Selection<T>(initial: T, private val update: (T) -> Unit = {}) {
             field = value
             update(value)
         }
+}
+internal fun MainActivity.transactionAccount(
+    form: Form, label: String, accounts: List<Pair<String, String>>, selected: String,
+    skip: Boolean, allowSkip: Boolean = true
+): Pair<Selection<String>, Selection<Boolean>> {
+    val skipAccount = Selection(skip)
+    val accountForm = Form(this).apply { layout.setPadding(0, 0, 0, 0) }
+    val account = accountForm.select(label, accounts, if (skip) "" else selected)
+    fun updateVisibility() {
+        if (skipAccount.value) account.value = ""
+        accountForm.layout.visibility = if (skipAccount.value) View.GONE else View.VISIBLE
+    }
+    if (allowSkip) {
+        form.layout.addView(android.widget.CheckBox(this).apply {
+            text = "روی حساب اعمال نشود"
+            setTextColor(ui.ink)
+            minimumHeight = dp(48)
+            isChecked = skip
+            setOnCheckedChangeListener { _, checked ->
+                skipAccount.value = checked
+                updateVisibility()
+            }
+        })
+    }
+    form.layout.addView(accountForm.layout)
+    updateVisibility()
+    return account to skipAccount
 }
 internal val amountInput = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
 

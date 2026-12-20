@@ -32,8 +32,8 @@ internal fun MainActivity.sharedExpenseForm(old: Entry? = null, initialPerson: S
     form.layout.addView(payerButton)
     space(form.layout)
     val accountForm = Form(this).apply { layout.setPadding(0, 0, 0, 0) }
-    val account = accountForm.select("حساب پرداخت", accountChoices(old?.account.orEmpty()),
-        old?.account?.ifEmpty { initialAccount } ?: initialAccount)
+    val (account, skipAccount) = transactionAccount(accountForm, "حساب پرداخت", accountChoices(old?.account.orEmpty()),
+        old?.account?.ifEmpty { initialAccount } ?: initialAccount, old?.skipAccount == true)
     form.layout.addView(accountForm.layout)
     fun showAccount() {
         payerButton.text = name(payer)
@@ -90,10 +90,11 @@ internal fun MainActivity.sharedExpenseForm(old: Entry? = null, initialPerson: S
             parseMoney(input.text.toString().ifBlank { "0" })
         }
         require(shares.values.sum() == value) { "جمع سهم هر نفر باید برابر مبلغ کل باشد." }
-        if (payer.isEmpty()) require(account.value.isNotEmpty()) { "حساب پرداخت را انتخاب کنید." }
+        val skipPaymentAccount = payer.isEmpty() && skipAccount.value
+        if (payer.isEmpty() && !skipPaymentAccount) require(account.value.isNotEmpty()) { "حساب پرداخت را انتخاب کنید." }
         val entry = Entry(id = id, kind = Kind.SHARED_EXPENSE, amount = value, day = requireNotNull(date.value), minute = time.value,
             account = if (payer.isEmpty()) account.value else "", category = category.value, description = description.text.toString().trim(),
-            note = note.text.toString().trim(), shared = SharedExpense(payer, shares))
+            note = note.text.toString().trim(), shared = SharedExpense(payer, shares), skipAccount = skipPaymentAccount)
         fun save() = runChange(form = form) { store.save(entry) }
         if (old == null && ledger.entries.any { it.kind == entry.kind && it.day == entry.day && it.amount == entry.amount &&
                 it.account == entry.account && it.shared == entry.shared && it.description == entry.description }) {
@@ -123,7 +124,8 @@ internal fun MainActivity.sharedSettlementForm(personId: String, old: Entry? = n
     val direction = form.select("نوع تسویه", listOf(Kind.SHARED_PAY to "پرداخت به شخص", Kind.SHARED_RECEIVE to "دریافت از شخص"),
         old?.kind ?: if (balance > 0) Kind.SHARED_RECEIVE else Kind.SHARED_PAY)
     val amount = form.field("مبلغ تسویه (${currency()})", inputAmount(old?.amount ?: kotlin.math.abs(balance)), amountInput)
-    val account = form.select("حساب", accountChoices(old?.account.orEmpty()), old?.account ?: initialAccount)
+    val (account, skipAccount) = transactionAccount(form, "حساب", accountChoices(old?.account.orEmpty()),
+        old?.account ?: initialAccount, old?.skipAccount == true)
     val day = form.day("تاریخ", chosenDay)
     choosePerson = { person ->
         if (selectedPerson != person) {
@@ -139,12 +141,12 @@ internal fun MainActivity.sharedSettlementForm(personId: String, old: Entry? = n
         require(selectedPerson.isNotEmpty()) { "شخص مرتبط با تسویه را انتخاب کنید." }
         val value = parseMoney(amount.text.toString())
         require(value > 0) { "مبلغ تسویه باید مثبت باشد." }
-        require(account.value.isNotEmpty()) { "حساب پرداخت یا دریافت را انتخاب کنید." }
+        require(skipAccount.value || account.value.isNotEmpty()) { "حساب پرداخت یا دریافت را انتخاب کنید." }
         val date = requireNotNull(day.value)
         val current = balanceFor(selectedPerson, date)
         val entry = Entry(id = id, kind = direction.value, amount = value, account = account.value, day = date, minute = time.value,
-            person = selectedPerson, note = note.text.toString().trim())
-        val after = Math.subtractExact(current, entry.accountDelta)
+            person = selectedPerson, note = note.text.toString().trim(), skipAccount = skipAccount.value)
+        val after = Math.addExact(current, entry.sharedSettlementDelta)
         fun save() = runChange(form = form) { store.save(entry, expectedSharedBalance = current) }
         val reversesOrIncreasesBalance = after != 0L &&
             (current == 0L || (after > 0) != (current > 0) || kotlin.math.abs(after) > kotlin.math.abs(current))

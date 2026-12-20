@@ -42,6 +42,7 @@ internal fun MainActivity.transactions() {
 
 internal fun MainActivity.transactionLine(parent: LinearLayout, entry: Entry, showPersonLink: Boolean = true) {
     val summary = listOf(entry.kind.title, ledger.name(entry.account),
+        if (entry.skipAccount) "بدون اثر روی حساب" else "",
         entry.shared?.let {
             val payer = if (it.payer.isEmpty()) "پرداخت من" else "پرداخت ${ledger.personName(it.payer)}"
             "$payer · کل ${money(entry.amount)}"
@@ -105,7 +106,7 @@ internal fun MainActivity.entryForm(
 ) {
     val form = Form(this)
     val accounts = accountChoices(old?.account.orEmpty())
-    if (accounts.isEmpty()) { toast("ابتدا یک حساب فعال بسازید."); return }
+    if (accounts.isEmpty() && !kind.canSkipAccount) { toast("ابتدا یک حساب فعال بسازید."); return }
     val id = old?.id ?: newId()
     val settlement = kind in setOf(Kind.COLLECT, Kind.REPAY)
     val borrow = kind in setOf(Kind.LEND, Kind.BORROW)
@@ -118,7 +119,8 @@ internal fun MainActivity.entryForm(
     } else emptyList()
     if (settlement && refs.isEmpty()) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
     val amount = form.field("مبلغ (${currency()})", inputAmount(old?.amount ?: initialAmount), amountInput)
-    val account = form.select("حساب", accounts, old?.account ?: accountId.ifEmpty(::defaultAccount))
+    val (account, skipAccount) = transactionAccount(form, "حساب", accounts, old?.account ?: accountId.ifEmpty(::defaultAccount),
+        old?.skipAccount == true, allowSkip = kind.canSkipAccount)
     val target = if (kind == Kind.TRANSFER) form.select("حساب مقصد", listOf("" to "انتخاب حساب مقصد") +
         accountChoices(old?.target.orEmpty()), old?.target.orEmpty()) else null
     val date = form.day("تاریخ", old?.day ?: today())
@@ -152,6 +154,7 @@ internal fun MainActivity.entryForm(
     }
     form.show(if (old == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
+        require(skipAccount.value || account.value.isNotEmpty()) { "حساب را انتخاب کنید." }
         val linked = ref?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference
         val partIndex = old?.slot ?: slot
         val charge = if (kind == Kind.LOAN_PAY) {
@@ -168,7 +171,8 @@ internal fun MainActivity.entryForm(
         }
         val entry = Entry(id, kind, value, requireNotNull(date.value), clock.value, account.value,
             target?.value.orEmpty(), selectedPerson, category?.value.orEmpty(), description.text.toString().trim(),
-            note.text.toString().trim(), tags.text.toString().trim(), due?.value, linked, partIndex, charge, old?.occurrence)
+            note.text.toString().trim(), tags.text.toString().trim(), due?.value, linked, partIndex, charge, old?.occurrence,
+            skipAccount = skipAccount.value)
         val similar = ledger.entries.any {
             it.id != entry.id && it.day == entry.day && it.kind == entry.kind && it.amount == entry.amount &&
                 it.account == entry.account && it.target == entry.target &&
@@ -190,6 +194,7 @@ internal fun MainActivity.entryDetail(entry: Entry) {
     val dialog = modal(entry.kind.title).setView(scrolled(sheet)).setPositiveButton("بستن", null).create()
     line(sheet, if (entry.shared != null) "مبلغ کل صورتحساب" else "مبلغ", trailing = money(entry.amount))
     line(sheet, "تاریخ و ساعت", "${date(entry.day)}    " + number("%02d:%02d".format(Locale.ROOT, entry.minute / 60, entry.minute % 60)))
+    if (entry.skipAccount) line(sheet, "بدون اثر روی حساب")
     if (entry.person.isNotEmpty()) line(sheet, "شخص مرتبط", personId = entry.person)
     listOf("حساب" to ledger.name(entry.account), "حساب مقصد" to ledger.name(entry.target),
         "دسته‌بندی" to ledger.name(entry.category), "سررسید" to entry.due?.let(::date).orEmpty(), "شرح" to entry.description,

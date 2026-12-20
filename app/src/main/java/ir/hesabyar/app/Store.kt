@@ -253,16 +253,19 @@ private fun encodeRecord(r: Record) = JSONObject().apply {
     put("type", r.type.name); put("id", r.id); put("name", r.name); put("detail", r.detail); put("note", r.note)
     put("link", r.link); put("account", r.account); put("mode", r.mode); put("amount", r.amount); put("extra", r.extra)
     put("day", r.day); put("quantity", r.quantity); put("color", r.color); put("icon", r.icon); put("inactive", r.inactive)
+    if (r.cardNumber.isNotEmpty()) put("cardNumber", r.cardNumber)
+    if (r.iban.isNotEmpty()) put("iban", r.iban)
 }
 private fun decodeRecord(j: JSONObject) = Record(RecordType.valueOf(j.getString("type")), j.getString("id"), j.getString("name"),
     j.getString("detail"), j.getString("note"), j.getString("link"), j.getString("account"), j.getString("mode"),
     j.getLong("amount"), j.getLong("extra"), j.getLong("day"), j.getInt("quantity"), j.getInt("color"),
-    j.getString("icon"), j.getBoolean("inactive"))
+    j.getString("icon"), j.getBoolean("inactive"), cardNumber = j.optString("cardNumber"), iban = j.optString("iban"))
 private fun encodeEntry(e: Entry) = JSONObject().apply {
     put("id", e.id); put("kind", e.kind.name); put("amount", e.amount); put("day", e.day); put("minute", e.minute)
     put("account", e.account); put("target", e.target); put("person", e.person); put("category", e.category)
     put("description", e.description); put("note", e.note); put("tags", e.tags); put("due", e.due ?: JSONObject.NULL)
     put("ref", e.ref); put("slot", e.slot); put("charge", e.charge); put("occurrence", e.occurrence ?: JSONObject.NULL)
+    if (e.skipAccount) put("skipAccount", true)
     e.shared?.let { shared ->
         put("shared", JSONObject().apply {
             put("payer", shared.payer)
@@ -286,4 +289,5 @@ private fun decodeEntry(j: JSONObject) = Entry(j.getString("id"), Kind.valueOf(j
     j.getLong("day"), j.getInt("minute"), j.getString("account"), j.getString("target"), j.getString("person"),
     j.getString("category"), j.getString("description"), j.getString("note"), j.getString("tags"),
     if (j.isNull("due")) null else j.getLong("due"), j.getString("ref"), j.getInt("slot"), j.getLong("charge"),
-    if (j.isNull("occurrence")) null else j.getString("occurrence"), shared = j.optJSONObject("shared")?.let(::decodeShared))
+    if (j.isNull("occurrence")) null else j.getString("occurrence"), shared = j.optJSONObject("shared")?.let(::decodeShared),
+    skipAccount = j.optBoolean("skipAccount"))

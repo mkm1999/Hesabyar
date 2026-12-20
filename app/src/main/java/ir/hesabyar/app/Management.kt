@@ -282,6 +282,8 @@ internal fun MainActivity.personPage(person: Record) {
     card {
         if (person.detail.isNotBlank()) line(this, "نام مستعار", person.detail)
         if (person.mode.isNotBlank()) line(this, "شماره تلفن", number(person.mode))
+        bankNumberLine(this, "شماره کارت", person.cardNumber)
+        bankNumberLine(this, "شماره شبا", person.iban)
         line(this, "طلب بابت قرض", trailing = money(lent))
         line(this, "بدهی بابت قرض", trailing = money(borrowed), tone = ui.negative)
         if (person.note.isNotBlank()) line(this, "یادداشت", person.note)
