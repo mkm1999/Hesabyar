@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">حساب‌یار</string>
+    <string name="person_combo_display">%1$s  ▾</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#245BB1</item>
+        <item name="android:windowBackground">#F0F4FA</item>
+    </style>
+    <style name="AccentBlue"><item name="android:colorAccent">#245BB1</item></style>
+    <style name="AccentBlueDark"><item name="android:colorAccent">#AECFFF</item></style>
+    <style name="AccentGreen"><item name="android:colorAccent">#076B55</item></style>
+    <style name="AccentGreenDark"><item name="android:colorAccent">#A9E9C0</item></style>
+    <style name="AccentOrange"><item name="android:colorAccent">#984411</item></style>
+    <style name="AccentOrangeDark"><item name="android:colorAccent">#FFB881</item></style>
+</resources>
