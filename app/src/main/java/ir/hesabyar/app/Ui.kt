@@ -50,7 +50,7 @@ internal class Palette(val night: Boolean, val theme: ColorTheme) {
         c("#6C4B96", "#DEB9FF"),
         c("#8C591C", "#F8C276"), negative, c("#527324", "#C8E68E"))
 }
-internal enum class Symbol { HOME, LIST, ACCOUNT, PEOPLE, CHART, MORE, SEARCH, EYE, EYE_OFF, PLUS, BACK, ARROW, CALENDAR, LOCK, IN, OUT, TRANSFER, CLOSE, LEFT, RIGHT, COPY }
+internal enum class Symbol { HOME, LIST, ACCOUNT, PEOPLE, CHART, MORE, SEARCH, EYE, EYE_OFF, PLUS, BACK, ARROW, CALENDAR, LOCK, IN, OUT, TRANSFER, CLOSE, LEFT, RIGHT, COPY, ASSISTANT }
 @android.annotation.SuppressLint("ViewConstructor") // Icons are constructed with an explicit symbol and tint.
 internal class Glyph(host: MainActivity, private val symbol: Symbol, color: Int) : View(host) {
     private val path = Path()
@@ -91,6 +91,7 @@ internal class Glyph(host: MainActivity, private val symbol: Symbol, color: Int)
             Symbol.CHART -> { p(4, 4, 4, 20, 21, 20); p(8, 15, 8, 12); p(13, 15, 13, 7); p(18, 15, 18, 5) }
             Symbol.MORE -> { dot(5f, 12f, 1f); dot(12f, 12f, 1f); dot(19f, 12f, 1f) }
             Symbol.SEARCH -> { dot(10f, 10f, 5.5f); p(15, 15, 20, 20) }
+            Symbol.ASSISTANT -> { p(12, 3, 14, 10, 21, 12, 14, 14, 12, 21, 10, 14, 3, 12, 10, 10, 12, 3); p(19, 3, 19, 7); p(17, 5, 21, 5) }
             Symbol.EYE, Symbol.EYE_OFF -> {
                 path.rewind()
                 path.moveTo(2f, 12f)

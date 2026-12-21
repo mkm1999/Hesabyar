@@ -1,6 +1,7 @@
 .gradle/
 .idea/
 **/build/
+**/.cxx/
 .kotlin/
 local.properties
 *.jks

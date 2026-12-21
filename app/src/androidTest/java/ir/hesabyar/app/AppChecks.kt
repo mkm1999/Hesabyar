@@ -15,13 +15,119 @@ class AppChecks : Instrumentation() {
     private var count = 0
     private val output = StringBuilder()
     private var failed = 0
+    private var nativeModels = false
+    private var largerTextModel = false
+    private var activeModels = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        nativeModels = arguments?.getString("assistantModels") == "true"
+        largerTextModel = arguments?.getString("largerTextModel") == "true"
+        activeModels = arguments?.getString("activeModels") == "true"
         start()
     }
 
     override fun onStart() {
+        case("تفسیر امن مبلغ، تاریخ و اشخاص دستیار") {
+            val draft = parseAssistantJson("""{"action":"entry","kind":"EXPENSE","amount":"۱۲٬۳۴۵٫۶","unit":"TOMAN"}""")
+            check(assistantAmount(draft, false) == 123_456L)
+            check(assistantAmount(parseAssistantJson("""{"action":"entry"}"""), true) == null)
+            reject { assistantAmount(parseAssistantJson("""{"amount":"۰٫۱","unit":"RIAL"}"""), true) }
+            reject { parseAssistantJson("پاسخ بدون داده") }
+            reject { assistantDate("۱۴۰۴/۱۲/۳۰") }
+            check(assistantDate("۱۴۰۳/۰۱/۰۱") == PersianDate.date(1403, 1, 1))
+            val one = Record(RecordType.PERSON, name = "علی رضایی", detail = "رضا")
+            val two = Record(RecordType.PERSON, name = "علی احمدی")
+            val local = Ledger(listOf(one, two), emptyList())
+            check(local.resolveAssistantRecord(RecordType.PERSON, "رضا") == one.id)
+            reject { local.resolveAssistantRecord(RecordType.PERSON, "علی") }
+            reject { local.resolveAssistantRecord(RecordType.PERSON, "حسن") }
+            val contact = Record(RecordType.PERSON, name = "مریم محمدی", detail = "مریم")
+            val group = Ledger(listOf(one, contact), emptyList())
+            val corrected = group.verifyAssistantGroup("با مریم و رضا خرج مشترک داشتیم، مریم پرداخت کرد.",
+                parseAssistantJson("""{"action":"entry","kind":"SHARED_PAY","amount":42,"people":["مریم"]}"""))
+            check(corrected.optString("kind") == "SHARED_EXPENSE" && corrected.optString("payer") == contact.name)
+            check(corrected.getJSONArray("people").length() == 2 && corrected.optInt("amount") == 42)
+            val settle = group.verifyAssistantGroup("برای تسویهٔ حساب مشترک از رضا پول گرفتم.",
+                parseAssistantJson("""{"action":"entry","kind":"COLLECT"}"""))
+            check(settle.optString("kind") == "SHARED_RECEIVE" && settle.optString("person") == one.name)
+            check(assistantKindHint("گزارش خرج مشترک با مریم") == null)
+        }
+        if (nativeModels) case("مدل واقعی GGUF و مدل گفتار آفلاین") {
+            val dir = targetContext.filesDir
+            val models = AssistantModels(targetContext)
+            val textFile = java.io.File(dir, if (largerTextModel) "assistant-test-large.gguf" else "assistant-test.gguf")
+            val speechFile = java.io.File(dir, "assistant-test.bin")
+            val text = models.import(ModelType.TEXT, android.net.Uri.fromFile(textFile))
+            var speech: LocalModel? = null
+            try {
+                models.activate(text)
+                val reply = LocalInference.generate(models.file(text), assistantPrompt("گزارش هزینه‌های ماه قبل", false, today()))
+                val report = parseAssistantJson(reply)
+                check(report.optString("action") == "report" && report.optString("report") == "expense" &&
+                    report.optString("period") == "last_month")
+                val contacts = Ledger(listOf(Record(RecordType.PERSON, name = "مریم"), Record(RecordType.PERSON, name = "رضا")), emptyList())
+                fun entryFor(request: String) = contacts.verifyAssistantGroup(request,
+                    parseAssistantJson(LocalInference.generate(models.file(text), assistantPrompt(request, false, today()))))
+                val shared = entryFor("با مریم و رضا ۳۰۰ هزار تومان خرج مشترک داشتیم. مریم پرداخت کرد.")
+                check(shared.optString("kind") == "SHARED_EXPENSE" && assistantAmount(shared, false) == 3_000_000L &&
+                    shared.optString("payer") == "مریم" && shared.optJSONArray("people")?.length() == 2) {
+                    "مدل خرج مشترک آزمون را درست تشخیص نداد: $shared"
+                }
+                val settlement = entryFor("برای تسویه حساب مشترک ۲۵ هزار تومان به رضا پرداخت کردم.")
+                check(settlement.optString("kind") == "SHARED_PAY" && settlement.optString("person") == "رضا" &&
+                    assistantAmount(settlement, false) == 250_000L) { "مدل تسویهٔ آزمون را درست تشخیص نداد: $settlement" }
+                speech = models.import(ModelType.SPEECH, android.net.Uri.fromFile(speechFile))
+                models.activate(speech)
+                check(models.active(ModelType.SPEECH) == speech)
+                val fixture = java.io.File(dir, "assistant-test.pcm")
+                if (fixture.isFile) {
+                    val transcript = LocalInference.transcribe(models.file(speech), pcmFixture(fixture))
+                    check(transcript.any { it in '\u0600'..'\u06ff' }) { "متن فارسی از نمونهٔ صدا استخراج نشد." }
+                }
+                val broken = java.io.File(dir, "assistant-test-invalid.gguf").apply { writeText("GGUF-invalid") }
+                val invalid = models.import(ModelType.TEXT, android.net.Uri.fromFile(broken))
+                try {
+                    reject { models.activate(invalid) }
+                    check(models.active(ModelType.TEXT) == text)
+                } finally {
+                    models.remove(invalid)
+                    broken.delete()
+                }
+            } finally {
+                models.remove(text)
+                speech?.let(models::remove)
+            }
+        }
+        if (activeModels) case("مدل‌های آفلاین فعال پس از ارتقای موتور") {
+            val models = AssistantModels(targetContext)
+            val text = requireNotNull(models.active(ModelType.TEXT))
+            val speech = requireNotNull(models.active(ModelType.SPEECH))
+            val shenava = models.file(speech).isDirectory
+            val fixture = java.io.File(targetContext.filesDir, if (shenava) "assistant-shenava.pcm" else "assistant-test.pcm")
+            val transcript = LocalInference.transcribe(models.inferenceFile(speech), pcmFixture(fixture))
+            check(transcript.any { it in '\u0600'..'\u06ff' }) { "متن فارسی از نمونهٔ صدا استخراج نشد." }
+            if (shenava) {
+                val reference = java.io.File(targetContext.filesDir, "assistant-shenava.txt").readText()
+                fun words(value: String) = Regex("\\p{L}{3,}").findAll(value.searchKey()).map { it.value }.toSet()
+                val expected = words(reference)
+                val recognized = words(transcript)
+                check(expected.isNotEmpty() && expected.intersect(recognized).size * 2 >= expected.size) {
+                    "خروجی شنوا ریزه در نمونهٔ مرجع: $transcript"
+                }
+                val truncated = java.io.File(targetContext.cacheDir, "shenava-invalid.onnx").apply { writeText("invalid") }
+                try {
+                    reject { models.importShenava(android.net.Uri.fromFile(truncated)) }
+                    check(models.active(ModelType.SPEECH) == speech)
+                } finally {
+                    truncated.delete()
+                }
+            }
+            val report = parseAssistantJson(LocalInference.generate(models.inferenceFile(text),
+                assistantPrompt("گزارش هزینه‌های ماه قبل", false, today())))
+            check(report.optString("action") == "report" && report.optString("report") == "expense" &&
+                report.optString("period") == "last_month")
+        }
         case("شمسی و اعداد") {
             val equinox = LocalDate.of(2024, 3, 20).toEpochDay()
             check(PersianDate.date(1403, 1, 1) == equinox)
@@ -512,12 +618,85 @@ class AppChecks : Instrumentation() {
                     check(views(timeRoot).first { it.contentDescription == "دقیقه ${activity.number("17")}" }.performClick())
                     check(views(timeRoot).filterIsInstance<TextView>().first { it.text == "تأیید" }.performClick())
                     check(selectedTime == 377)
+                }
+                val assistantWasEnabled = activity.assistantEnabled()
+                var beforeDraft = emptyList<Entry>()
+                try {
+                    runOnMainSync {
+                        activity.prefs.edit().remove("assistant_enabled").commit()
+                        activity.go("خانه")
+                        check(views(activity.window.decorView).none { it.contentDescription == "دستیار آفلاین" })
+                        activity.prefs.edit().putBoolean("assistant_enabled", true).commit()
+                        activity.render()
+                        check(views(activity.window.decorView).first { it.contentDescription == "دستیار آفلاین" }.performClick())
+                        val assistant = requireNotNull(activity.assistantDialog)
+                        check(texts(assistant.window!!.decorView).contains("دستیار آفلاین"))
+                        assistant.dismiss()
+                        val contact = Record(RecordType.PERSON, name = "شخص آزمون دستیار", detail = "همکار دستیار")
+                        activity.ledger = Ledger(activity.ledger.records + contact, activity.ledger.entries)
+                        beforeDraft = activity.ledger.entries
+                        activity.openAssistantDraft(parseAssistantJson("""{"action":"entry","kind":"SHARED_EXPENSE","amount":4500,"unit":"TOMAN","people":["همکار دستیار"]}""")) {}
+                        val preview = activity.openModals.last()
+                        val previewMessage = texts(preview.window!!.decorView).joinToString(" ")
+                        check("پیش‌نمایش تراکنش" in previewMessage && contact.detail in previewMessage)
+                        check(preview.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
+                    }
+                    waitForIdleSync()
+                    runOnMainSync {
+                        val assistantForm = activity.openModals.last()
+                        val assistantInputs = views(assistantForm.window!!.decorView).filterIsInstance<android.widget.EditText>()
+                        check(activity.parseMoney(assistantInputs.first().text.toString()) == 45_000L)
+                        check(activity.ledger.entries == beforeDraft)
+                        assistantForm.dismiss()
+                        activity.openAssistantReport(parseAssistantJson("""{"action":"report","report":"income","period":"month"}""")) {}
+                        val report = activity.openModals.last()
+                        check(report.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
+                    }
+                    waitForIdleSync()
+                    runOnMainSync {
+                        check(activity.page == "گزارش‌ها" && activity.reportType == 1)
+                    }
+                } finally {
+                    runOnMainSync {
+                        activity.prefs.edit().putBoolean("assistant_enabled", assistantWasEnabled).commit()
+                    }
+                }
+                runOnMainSync {
                     val amount = Form(activity).field("مبلغ", type = amountInput)
                     amount.append("123456")
                     check(amount.text.toString() == if (activity.prefs.getBoolean("latin", false)) "123,456" else "۱۲۳٬۴۵۶")
                     check(activity.parseMoney(amount.text.toString()) == if (activity.rial) 123_456L else 1_234_560L)
                 }
             } finally { runOnMainSync { activity.finish() } }
+        }
+        case("مسیر ویجت و حالت پیش‌فرض دستیار") {
+            val prefs = targetContext.getSharedPreferences("private_settings", android.content.Context.MODE_PRIVATE)
+            val original = prefs.getBoolean("assistant_enabled", false)
+            fun checkWidget(enabled: Boolean) {
+                prefs.edit().putBoolean("assistant_enabled", enabled).commit()
+                val activity = startActivitySync(Intent(targetContext, AssistantWidgetActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+                try {
+                    var ready = false
+                    repeat(50) {
+                        if (!ready) {
+                            runOnMainSync {
+                                ready = if (enabled) activity.assistantDialog?.isShowing == true else activity.page == "تنظیمات"
+                            }
+                            if (!ready) Thread.sleep(40)
+                        }
+                    }
+                    check(ready)
+                    runOnMainSync {
+                        if (enabled) check(activity.page == "خانه")
+                        else check(activity.assistantDialog == null)
+                    }
+                } finally { runOnMainSync { activity.finish() } }
+            }
+            try {
+                checkWidget(false)
+                checkWidget(true)
+            } finally { prefs.edit().putBoolean("assistant_enabled", original).commit() }
         }
         output.appendLine("$count checks, $failed failures")
         finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {

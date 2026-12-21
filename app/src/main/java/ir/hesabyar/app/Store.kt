@@ -62,11 +62,11 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
         return Ledger(records, entries)
     }
 
-    fun save(record: Record) = atomic { db ->
+    fun save(record: Record, receivedOn: Long = today()) = atomic { db ->
         val old = readLedger(db)
         if (record.type == RecordType.LOAN && old.record(record.id) == null) {
             requireActiveAccount(old, record.account)
-            putEntry(db, Entry(kind = Kind.LOAN_DRAW, amount = record.amount, day = today(), account = record.account,
+            putEntry(db, Entry(kind = Kind.LOAN_DRAW, amount = record.amount, day = receivedOn, account = record.account,
                 description = record.name, ref = record.id))
         }
         if (record.type == RecordType.LOAN && old.record(record.id) != null) {

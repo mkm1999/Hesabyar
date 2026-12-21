@@ -151,6 +151,7 @@ internal fun MainActivity.settings() {
             hidden = !hidden; prefs.edit().putBoolean("hide", hidden).apply(); render()
         }
     }
+    assistantSettings()
     title(body, "امنیت و داده‌ها")
     card {
         line(this, "قفل با رمز", if (prefs.contains("pass_hash")) "فعال" else "غیرفعال") { passwordSettings() }

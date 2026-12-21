@@ -23,7 +23,7 @@ import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.Executors
 
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
     internal lateinit var store: Store
     internal lateinit var ledger: Ledger
     internal lateinit var prefs: android.content.SharedPreferences
@@ -47,6 +47,12 @@ class MainActivity : Activity() {
     internal var pendingMessage: String? = null
     internal var displayedDetail: RecordType? = null
     internal val openModals = linkedSetOf<AlertDialog>()
+    internal var assistantDialog: AlertDialog? = null
+    internal var assistantModelBusy = false
+    internal var pendingAssistantMic: ((Boolean) -> Unit)? = null
+    internal var stopAssistantCapture: (() -> Unit)? = null
+    private var widgetPending = false
+    internal val assistantFromWidget get() = this is AssistantWidgetActivity
     private var personId = ""
     private var personBackPage = "اشخاص"
     private var personBackSection: RecordType? = null
@@ -56,6 +62,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         prefs = getSharedPreferences("private_settings", MODE_PRIVATE)
+        widgetPending = assistantFromWidget
         hidden = prefs.getBoolean("hide", false)
         page = state?.getString("page") ?: "خانه"
         displayedDetail = state?.getString("section")?.let(RecordType::valueOf)
@@ -96,6 +103,8 @@ class MainActivity : Activity() {
     }
     override fun onStop() {
         super.onStop()
+        if (pendingAssistantMic == null) assistantDialog?.dismiss()
+        stopAssistantCapture?.invoke()
         automaticBiometric = null
         cancelBiometricPrompt()
         if (pendingFile == null && pendingReceipt == null && (prefs.contains("pass_hash") || prefs.getBoolean("biometric", false))) {
@@ -135,6 +144,16 @@ class MainActivity : Activity() {
         io.execute { store.close() }
         io.shutdown()
         super.onDestroy()
+    }
+
+    @Deprecated("API callback for microphone permission")
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 13) {
+            val callback = pendingAssistantMic
+            pendingAssistantMic = null
+            callback?.invoke(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        }
     }
     @Deprecated("API callback for native document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -213,6 +232,10 @@ class MainActivity : Activity() {
             if (unlocked) {
                 render()
                 pendingMessage?.let { message -> pendingMessage = null; importMessage(message) }
+                if (widgetPending) {
+                    widgetPending = false
+                    if (assistantEnabled()) showAssistant() else go("تنظیمات")
+                }
             }
         }
     }
@@ -302,6 +325,9 @@ class MainActivity : Activity() {
         if (page == "خانه") heading.addView(text(month(today()), 13, ui.muted))
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
         if (primary) {
+            if (page == "خانه" && assistantEnabled()) {
+                header.addView(iconButton(Symbol.ASSISTANT, "دستیار آفلاین") { showAssistant() })
+            }
             if (page == "خانه") header.addView(iconButton(if (hidden) Symbol.EYE_OFF else Symbol.EYE, "تغییر نمایش مبالغ") {
                 hidden = !hidden
                 prefs.edit().putBoolean("hide", hidden).apply()
@@ -310,6 +336,11 @@ class MainActivity : Activity() {
             header.addView(iconButton(Symbol.SEARCH, "جستجوی سراسری") { globalSearch() })
         }
         root.addView(header)
+        if (assistantFromWidget && page == "خانه") {
+            root.addView(action("باز کردن دستیار آفلاین") { showAssistant() })
+            setContentView(root)
+            return
+        }
         val scroller = ScrollView(this).apply { isFillViewport = true; clipToPadding = false; isVerticalScrollBarEnabled = false }
         body = column().apply { setPadding(dp(20), dp(12), dp(20), dp(24)) }
         scroller.addView(body)

@@ -101,9 +101,10 @@ private fun MainActivity.loanChoice(item: OpenItem) = PersonOption(item.entry.id
     ledger.personName(item.entry.person), "${item.entry.kind.title} · ${date(item.entry.day)} · ${money(item.remaining)}")
 
 internal fun MainActivity.entryForm(
-    kind: Kind, old: Entry? = null, accountId: String = defaultAccount(), personId: String = "",
-    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null
+    kind: Kind, previous: Entry? = null, accountId: String = defaultAccount(), personId: String = "",
+    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null, draft: Entry? = null
 ) {
+    val old = previous ?: draft
     val form = Form(this)
     val accounts = accountChoices(old?.account.orEmpty())
     if (accounts.isEmpty() && !kind.canSkipAccount) { toast("ابتدا یک حساب فعال بسازید."); return }
@@ -119,7 +120,8 @@ internal fun MainActivity.entryForm(
     } else emptyList()
     if (settlement && refs.isEmpty()) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
     val amount = form.field("مبلغ (${currency()})", inputAmount(old?.amount ?: initialAmount), amountInput)
-    val (account, skipAccount) = transactionAccount(form, "حساب", accounts, old?.account ?: accountId.ifEmpty(::defaultAccount),
+    val selectedAccount = if (previous != null) previous.account else draft?.account.orEmpty().ifEmpty { accountId.ifEmpty(::defaultAccount) }
+    val (account, skipAccount) = transactionAccount(form, "حساب", accounts, selectedAccount,
         old?.skipAccount == true, allowSkip = kind.canSkipAccount)
     val target = if (kind == Kind.TRANSFER) form.select("حساب مقصد", listOf("" to "انتخاب حساب مقصد") +
         accountChoices(old?.target.orEmpty()), old?.target.orEmpty()) else null
@@ -152,7 +154,7 @@ internal fun MainActivity.entryForm(
         space(form.layout, 6)
         form.layout.addView(action("حذف تصویر رسید") { removeImage = true; image = null; receipt.text = "تصویر رسید حذف شد" })
     }
-    form.show(if (old == null) kind.title else "ویرایش ${kind.title}") {
+    form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
         require(skipAccount.value || account.value.isNotEmpty()) { "حساب را انتخاب کنید." }
         val linked = ref?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference

@@ -2,7 +2,7 @@ package ir.hesabyar.app
 
 import android.text.InputType
 
-internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null, preset: Record? = null) {
+internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null, preset: Record? = null, loanDay: Long? = null) {
     val old = previous ?: preset ?: Record(type, name = "", day = if (type == RecordType.BUDGET) budgetMonth else today())
     val form = Form(this)
     val name = form.field("نام", old.name)
@@ -50,12 +50,13 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
     val day = when (type) {
         RecordType.ACCOUNT -> form.day("تاریخ افتتاح", old.day)
         RecordType.BUDGET -> form.day("یکی از روزهای ماه بودجه", old.day)
-        RecordType.LOAN -> form.day("سررسید اولین قسط", previous?.day ?: PersianDate.shift(today(), 1))
+        RecordType.LOAN -> form.day("سررسید اولین قسط", previous?.day ?: preset?.day ?: PersianDate.shift(today(), 1))
         RecordType.RULE -> form.day("تاریخ اجرای بعدی", if (previous == null && preset == null) today() + 1 else old.day)
         RecordType.GOAL -> form.day("تاریخ هدف", previous?.day ?: PersianDate.shift(today(), 1))
         RecordType.CHEQUE -> form.day("سررسید چک", old.day)
         else -> null
     }
+    val receiptDay = if (type == RecordType.LOAN && previous == null && loanDay != null) form.day("تاریخ دریافت وام", loanDay) else null
     val fee = if (type == RecordType.LOAN) form.field("مجموع سود و کارمزد (${currency()})", inputAmount(old.extra), amountInput) else null
     val quantity = when (type) {
         RecordType.LOAN -> form.field("تعداد اقساط", number((old.quantity.takeIf { it > 0 } ?: 12).toString()), InputType.TYPE_CLASS_NUMBER)
@@ -71,6 +72,7 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
     val note = form.field("یادداشت", old.note, multiline = true)
     form.show(if (previous == null) "ثبت · ${sectionTitle(type)}" else "ویرایش · ${previous.name}") {
         val d = day?.value ?: old.day
+        val receivedOn = receiptDay?.value ?: today()
         val input = amount?.text?.toString().orEmpty()
         val quantityValue = quantity?.text?.toString()?.asciiDigits()?.toIntOrNull()
         require(quantity == null || quantityValue != null) { "تعداد یا درصد معتبر نیست." }
@@ -91,7 +93,7 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
         } else {
             runChange(form = form) {
                 if (type == RecordType.CHEQUE) store.saveCheque(selected, book = selected.quantity == 1)
-                else store.save(selected)
+                else store.save(selected, receivedOn = receivedOn)
                 if (type == RecordType.RULE) store.postRules(today())
             }
         }
@@ -143,7 +145,7 @@ internal fun MainActivity.importMessage(message: String = "") {
         }
         val kind = if (Regex("واریز|بستانکار").containsMatchIn(normalized) && !Regex("برداشت|خرید").containsMatchIn(normalized))
             Kind.INCOME else Kind.EXPENSE
-        entryForm(kind, old = Entry(kind = kind, amount = amount, account = defaultAccount(), description = "پیامک بانکی",
+        entryForm(kind, draft = Entry(kind = kind, amount = amount, account = defaultAccount(), description = "پیامک بانکی",
             note = "اطلاعات شناسایی‌شده را با پیام اصلی تطبیق دهید."))
         true
     }

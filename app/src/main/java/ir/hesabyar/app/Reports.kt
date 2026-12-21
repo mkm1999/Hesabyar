@@ -6,22 +6,22 @@ internal val reportNames = listOf("نمای مالی", "درآمد", "هزینه
     "بدهکاری و طلبکاری", "جریان نقدی", "ارزش خالص دارایی", "مقایسه ماه‌ها", "بیشترین هزینه‌ها")
 internal val reportPeriods = listOf("این ماه", "ماه قبل", "امروز", "امسال", "سال قبل", "بازهٔ سفارشی")
 internal data class ReportData(val from: Long, val to: Long, val rows: List<Entry>, val activeFilter: EntryFilter)
-internal fun MainActivity.reportData(): ReportData {
+internal fun MainActivity.reportData(type: Int = reportType, period: Int = reportPeriod, scope: EntryFilter = reportFilter): ReportData {
     val now = today()
     val month = PersianDate.month(now)
     val year = PersianDate.year(now)
-    val (start, end) = when (reportPeriod) {
+    val (start, end) = when (period) {
         1 -> PersianDate.shift(month, -1) to month - 1
         2 -> now to now
         3 -> year to now
         4 -> PersianDate.shift(year, -12) to year - 1
         else -> month to now
     }
-    val from = reportFilter.from ?: minOf(start, reportFilter.to?.let(PersianDate::month) ?: start)
-    val to = reportFilter.to ?: maxOf(end, from)
-    val filter = reportFilter.copy(from = from, to = to)
+    val from = scope.from ?: minOf(start, scope.to?.let(PersianDate::month) ?: start)
+    val to = scope.to ?: maxOf(end, from)
+    val filter = scope.copy(from = from, to = to)
     val rows = filter.apply(ledger).filter {
-        when (reportType) {
+        when (type) {
             1 -> it.income > 0
             2, 10 -> it.expense > 0
             else -> true
