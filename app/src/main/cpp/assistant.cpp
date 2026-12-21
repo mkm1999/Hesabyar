@@ -32,7 +32,7 @@ std::string chat_prompt(const llama_model * model, const std::string & request) 
     char arch[32]{};
     llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
     if (std::string_view(arch) == "gemma4") {
-        // The text-only Gemma 4 turn closes the reasoning channel before generating JSON.
+        // Close the Gemma 4 reasoning channel before generating the answer.
         return "<|turn>user\n" + request + "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>";
     }
     if (const char * tmpl = llama_model_chat_template(model, nullptr)) {
@@ -50,72 +50,90 @@ std::string chat_prompt(const llama_model * model, const std::string & request) 
     return request;
 }
 
-constexpr char json_grammar[] = R"GBNF(
-root   ::= ws object
-object ::= "{" ws (string ws ":" ws value (ws "," ws string ws ":" ws value)*)? ws "}"
-array  ::= "[" ws (value (ws "," ws value)*)? ws "]"
-value  ::= object | array | string | number | "true" | "false" | "null"
-string ::= "\"" ([^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
-number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)?
-ws     ::= [ \t\r\n]*
-)GBNF";
+struct TextSession {
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+    std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+};
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_ir_hesabyar_app_LocalInference_generateNative(JNIEnv * env, jobject, jbyteArray file, jbyteArray input, jint threads) {
+extern "C" JNIEXPORT jlong JNICALL
+Java_ir_hesabyar_app_LocalInference_openTextNative(JNIEnv * env, jobject, jbyteArray file, jint threads) {
     std::lock_guard<std::mutex> guard(engine);
     try {
         static std::once_flag initialized;
         std::call_once(initialized, [] { llama_log_set(quiet, nullptr); llama_backend_init(); });
         const auto path = bytes(env, file);
-        const auto request = bytes(env, input);
+        auto session = std::make_unique<TextSession>();
         auto modelParams = llama_model_default_params();
         modelParams.n_gpu_layers = 0;
-        std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
-            llama_model_load_from_file(path.c_str(), modelParams), llama_model_free);
-        if (!model) throw std::runtime_error("Text model could not be loaded.");
+        session->model.reset(llama_model_load_from_file(path.c_str(), modelParams));
+        if (!session->model) throw std::runtime_error("Text model could not be loaded.");
         auto params = llama_context_default_params();
         params.n_ctx = 2048;
         params.n_batch = 256;
         params.n_threads = workers(threads);
         params.n_threads_batch = workers(threads);
-        std::unique_ptr<llama_context, decltype(&llama_free)> ctx(llama_init_from_model(model.get(), params), llama_free);
-        if (!ctx) throw std::runtime_error("Not enough memory to start the text model.");
-        const auto prompt = chat_prompt(model.get(), request);
-        const auto * vocab = llama_model_get_vocab(model.get());
+        session->context.reset(llama_init_from_model(session->model.get(), params));
+        if (!session->context) throw std::runtime_error("Not enough memory to start the text model.");
+        return reinterpret_cast<jlong>(session.release());
+    } catch (const std::exception & error) {
+        fail(env, error.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ir_hesabyar_app_LocalInference_closeTextNative(JNIEnv *, jobject, jlong handle) {
+    std::lock_guard<std::mutex> guard(engine);
+    delete reinterpret_cast<TextSession *>(handle);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_ir_hesabyar_app_LocalInference_generateNative(
+    JNIEnv * env, jobject, jlong handle, jbyteArray input, jbyteArray rules, jint limit) {
+    std::lock_guard<std::mutex> guard(engine);
+    try {
+        auto & session = *reinterpret_cast<TextSession *>(handle);
+        auto * ctx = session.context.get();
+        llama_memory_clear(llama_get_memory(ctx), true);
+        const auto prompt = chat_prompt(session.model.get(), bytes(env, input));
+        const auto * vocab = llama_model_get_vocab(session.model.get());
         const int count = -llama_tokenize(vocab, prompt.data(), prompt.size(), nullptr, 0, true, true);
         if (count <= 0 || count > 1690) throw std::runtime_error("The request is too long for the local context.");
         std::vector<llama_token> tokens(count);
         if (llama_tokenize(vocab, prompt.data(), prompt.size(), tokens.data(), count, true, true) != count)
             throw std::runtime_error("Tokenization failed.");
         for (int i = 0; i < count; i += 256) {
-            if (llama_decode(ctx.get(), llama_batch_get_one(tokens.data() + i, std::min(256, count - i))) != 0)
+            if (llama_decode(ctx, llama_batch_get_one(tokens.data() + i, std::min(256, count - i))) != 0)
                 throw std::runtime_error("The model could not process the request.");
         }
         std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
             llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-        auto * grammar = llama_sampler_init_grammar(vocab, json_grammar, "root");
-        if (!grammar) throw std::runtime_error("The JSON grammar could not be initialized.");
+        const auto syntax = bytes(env, rules);
+        auto * grammar = llama_sampler_init_grammar(vocab, syntax.c_str(), "root");
+        if (!grammar) throw std::runtime_error("The response grammar could not be initialized.");
         llama_sampler_chain_add(sampler.get(), grammar);
         llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
         std::string output;
-        for (int i = 0; i < 320; ++i) {
-            const auto * logits = llama_get_logits_ith(ctx.get(), -1);
+        for (int i = 0; i <= limit; ++i) {
+            const auto * logits = llama_get_logits_ith(ctx, -1);
             const auto * best = std::max_element(logits, logits + llama_vocab_n_tokens(vocab));
             auto token = static_cast<llama_token>(best - logits);
             llama_token_data candidate{token, *best, 0.0f};
             llama_token_data_array single{&candidate, 1, -1, false};
             llama_sampler_apply(grammar, &single);
             if (std::isfinite(candidate.logit)) llama_sampler_accept(grammar, token);
-            else token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
-            if (llama_vocab_is_eog(vocab, token)) break;
+            else token = llama_sampler_sample(sampler.get(), ctx, -1);
+            if (llama_vocab_is_eog(vocab, token)) return result(env, output);
+            if (i == limit) break;
             char piece[512];
             const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
             if (length < 0) throw std::runtime_error("A model token is too large.");
             output.append(piece, length);
-            if (llama_decode(ctx.get(), llama_batch_get_one(&token, 1)) != 0) break;
+            if (llama_decode(ctx, llama_batch_get_one(&token, 1)) != 0)
+                throw std::runtime_error("The model could not finish the response.");
         }
-        return result(env, output);
+        throw std::runtime_error("The model response exceeded its limit.");
     } catch (const std::exception & error) {
         fail(env, error.what());
         return nullptr;

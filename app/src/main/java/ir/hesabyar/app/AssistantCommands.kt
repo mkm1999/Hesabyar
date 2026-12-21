@@ -19,46 +19,6 @@ internal fun assistantKindHint(request: String): Kind? {
     return Kind.SHARED_EXPENSE.takeIf { listOf("خرج", "هزینه", "صورتحساب", "صورت حساب").any(words::contains) }
 }
 
-internal fun assistantPrompt(request: String, rial: Boolean, now: Long): String {
-    val hint = assistantKindHint(request)
-    val examples = when (hint) {
-        Kind.SHARED_EXPENSE -> """
-        Example: «برای من و علی و سارا ۶۰۰ هزار تومان خرج مشترک ثبت کن، سارا پرداخت کرد» -> {"action":"entry","kind":"SHARED_EXPENSE","amount":600000,"unit":"TOMAN","people":["علی","سارا"],"payer":"سارا"}
-        """
-        Kind.SHARED_PAY, Kind.SHARED_RECEIVE -> """
-        Example: «بابت تسویه مشترک ۱۲۰ هزار تومان به علی پرداخت کردم» -> {"action":"entry","kind":"SHARED_PAY","amount":120000,"unit":"TOMAN","person":"علی"}
-        Example: «بابت تسویه مشترک از سارا ۵۰ هزار تومان گرفتم» -> {"action":"entry","kind":"SHARED_RECEIVE","amount":50000,"unit":"TOMAN","person":"سارا"}
-        """
-        else -> """
-        Example: «دیروز ۱۲۰۰۰ تومان هزینه برای خوراک کردم» -> {"action":"entry","kind":"EXPENSE","amount":12000,"unit":"TOMAN","category":"خوراک","dayOffset":-1}
-        Example: «گزارش هزینه‌های ماه قبل» -> {"action":"report","report":"expense","period":"last_month"}
-        """
-    }.trimIndent()
-    return """
-    Interpret Persian personal bookkeeping requests. Return one JSON object only, without commentary.
-    Never claim an entry was saved. Preserve the names in the request. Expand هزار and میلیون into numbers.
-    Today is ${PersianDate.format(now)} (Persian calendar). Default currency is ${if (rial) "RIAL" else "TOMAN"}.
-    Entry format: {"action":"entry","kind":"EXPENSE","amount":45000,"unit":"TOMAN","account":"","target":"","person":"","category":"","description":"","dayOffset":0,"date":"","skipAccount":false}.
-    Types: ${Kind.entries.joinToString("، ") { "${it.name}=${it.title}" }}.
-    For relative dates use dayOffset (yesterday -1, today 0) and leave date empty. For a specific date use Persian YYYY/MM/DD in date.
-    If specified, include time as 24-hour HH:MM, note as text, tags as comma-separated text, and due as a Persian date for LEND/BORROW.
-    For SHARED_EXPENSE add people (array of names), payer (SELF or name), and optional shares (array of objects {"name":"SELF","amount":10000}). No shares means equal split.
-    For LOAN_PAY and GOAL_IN/GOAL_OUT use reference for the loan or goal name. LOAN_PAY may include installment (one-based).
-    For LOAN_DRAW add name (loan name), installments (count), fee (total interest and fees in the same unit), and firstDue (Persian YYYY/MM/DD).
-    For COLLECT and REPAY specify the person; the app will let the user choose the exact loan.
-    For SHARED_PAY and SHARED_RECEIVE use the actual direction and person. An omitted amount defaults to the balance.
-    Reports: {"action":"report","report":"expense","period":"month","account":"","person":"","category":"","from":"","to":""}.
-    Report keys: overview, income, expense, categories, accounts, people, debts, cash, net, compare, top.
-    Period keys: today, month, last_month, year, last_year. Optional from/to are Persian dates.
-    Unsupported or unclear requests: {"action":"clarify"}.
-    ${hint?.let { "The user explicitly requested ${it.name}. Extract fields for that kind only." }.orEmpty()}
-    Examples:
-    ${examples.replace("\n", "\n    ")}
-    User request:
-    $request
-""".trimIndent()
-}
-
 internal fun Ledger.verifyAssistantGroup(request: String, json: JSONObject): JSONObject {
     if (json.optString("action") != "entry") return json
     val hint = assistantKindHint(request) ?: return json
@@ -136,9 +96,13 @@ internal fun Ledger.resolveAssistantRecord(type: RecordType, name: String, mode:
     return matches.single().id
 }
 
-internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Unit) {
+internal fun MainActivity.openAssistantDraft(json: JSONObject, openForm: Boolean = false, dismiss: () -> Unit) {
     val kind = Kind.entries.firstOrNull { it.name == json.optString("kind") }
         ?: throw IllegalArgumentException("نوع تراکنش را مشخص کنید.")
+    var unresolved = false
+    fun resolve(type: RecordType, name: String, mode: String? = null): String =
+        try { ledger.resolveAssistantRecord(type, name, mode) }
+        catch (_: IllegalArgumentException) { unresolved = true; "" }
     val amount = assistantAmount(json, rial)
     val day = assistantDate(json.optString("date")) ?: run {
         val offset = json.optInt("dayOffset", 0)
@@ -154,11 +118,11 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
     }
     val due = if (kind in setOf(Kind.LEND, Kind.BORROW)) assistantDate(json.optString("due")) else null
     val person = if (kind.personAllowed || kind.sharedSettlement || kind == Kind.SHARED_EXPENSE)
-        ledger.resolveAssistantRecord(RecordType.PERSON, json.optString("person")) else ""
+        resolve(RecordType.PERSON, json.optString("person")) else ""
     val account = if (kind.canSkipAccount && json.optBoolean("skipAccount")) "" else
-        ledger.resolveAssistantRecord(RecordType.ACCOUNT, json.optString("account"))
-    val target = if (kind == Kind.TRANSFER) ledger.resolveAssistantRecord(RecordType.ACCOUNT, json.optString("target")) else ""
-    val category = if (kind.categoryAllowed || kind == Kind.SHARED_EXPENSE) ledger.resolveAssistantRecord(
+        resolve(RecordType.ACCOUNT, json.optString("account"))
+    val target = if (kind == Kind.TRANSFER) resolve(RecordType.ACCOUNT, json.optString("target")) else ""
+    val category = if (kind.categoryAllowed || kind == Kind.SHARED_EXPENSE) resolve(
         RecordType.CATEGORY, json.optString("category"), if (kind == Kind.SHARED_EXPENSE) Kind.EXPENSE.name else kind.name
     ) else ""
     if (kind == Kind.LOAN_DRAW) {
@@ -166,15 +130,17 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
         val fee = json.opt("fee")?.let { assistantAmount(JSONObject().put("amount", it)
             .put("unit", json.optString("unit", if (rial) "RIAL" else "TOMAN")), rial) } ?: 0L
         val count = json.optInt("installments").takeIf { it in 1..360 } ?: 0
-        val due = assistantDate(json.optString("firstDue")) ?: PersianDate.shift(today(), 1)
+        val due = assistantDate(json.optString("firstDue"))
         val loan = Record(RecordType.LOAN, name = name, account = account, amount = amount ?: 0,
-            extra = fee, quantity = count, day = due, note = json.optString("description").take(512))
-        confirm("پیش‌نمایش دریافت وام", listOfNotNull(name.takeIf(String::isNotBlank),
-            amount?.let { "اصل وام · ${money(it)}" }, "تاریخ دریافت · ${date(day)}",
-            "سررسید اولین قسط · ${date(due)}").joinToString("\n"), "باز کردن فرم") {
+            extra = fee, quantity = count, day = due ?: 0, note = json.optString("description").take(512))
+        val edit = {
             dismiss()
-            recordForm(RecordType.LOAN, preset = loan, loanDay = day)
+            recordForm(RecordType.LOAN, preset = loan, loanDay = day, loanMinute = time.hour * 60 + time.minute)
         }
+        if (openForm) edit()
+        else confirm("پیش‌نمایش دریافت وام", listOfNotNull(name.takeIf(String::isNotBlank),
+            amount?.let { "اصل وام · ${money(it)}" }, "تاریخ دریافت · ${date(day)}",
+            due?.let { "سررسید اولین قسط · ${date(it)}" }).joinToString("\n"), "باز کردن فرم", edit)
         return
     }
     var reference = ""
@@ -185,44 +151,47 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
         else -> null
     }
     if (recordType != null) {
-        reference = ledger.resolveAssistantRecord(recordType, json.optString("reference"))
-        require(reference.isNotEmpty()) { "نام وام یا هدف را مشخص کنید." }
-        if (kind == Kind.LOAN_PAY) {
+        reference = resolve(recordType, json.optString("reference"))
+        slot = json.optInt("installment") - 1
+        if (kind == Kind.LOAN_PAY && reference.isNotEmpty()) {
             val schedule = ledger.loanSchedule(requireNotNull(ledger.record(reference)))
-            val installment = json.optInt("installment") - 1
-            slot = if (installment >= 0) installment else schedule.firstOrNull { it.remaining > 0 }?.index ?: -1
-            require(slot in schedule.indices && schedule[slot].remaining > 0) { "شمارهٔ قسط پرداخت‌نشده را مشخص کنید." }
+            if (slot !in schedule.indices || schedule[slot].remaining <= 0) slot = -1
         }
     }
+    var payerKnown = false
     val shared = if (kind != Kind.SHARED_EXPENSE) null else {
-        fun member(value: String) = if (value in listOf("", "SELF", "من")) "" else ledger.resolveAssistantRecord(RecordType.PERSON, value)
+        fun member(value: String) = if (value in listOf("SELF", "من")) "" else
+            resolve(RecordType.PERSON, value).takeIf(String::isNotEmpty)
         val people = json.optJSONArray("people")
         val ids = buildList {
             add("")
             if (person.isNotEmpty()) add(person)
-            if (people != null) repeat(people.length()) { add(member(people.getString(it))) }
+            if (people != null) repeat(people.length()) { member(people.getString(it))?.let(::add) }
         }
         val payer = member(json.optString("payer"))
-        val members = (ids + payer).distinct()
+        payerKnown = payer != null
         val custom = json.optJSONArray("shares")
-        val shares = if (custom == null) equalShares(amount ?: 0L, members) else buildMap {
+        val explicit = buildMap {
+            if (custom == null) return@buildMap
             repeat(custom.length()) {
                 val share = custom.getJSONObject(it)
                 val shareRial = json.optString("unit", if (rial) "RIAL" else "TOMAN").equals("RIAL", true)
-                require(put(member(share.getString("name")), assistantAmount(share, shareRial)
-                    ?: throw IllegalArgumentException("سهم هر نفر را مشخص کنید.")) == null) { "سهم یک شخص دوبار آمده است." }
+                val member = member(share.getString("name"))
+                val value = runCatching { assistantAmount(share, shareRial) }.getOrNull()
+                if (member != null && value != null && put(member, value) != null) unresolved = true
             }
         }
-        require(shares.keys.containsAll(members) && shares.values.sum() == (amount ?: 0L)) { "جمع سهم‌ها باید برابر مبلغ کل باشد." }
-        SharedExpense(payer, shares)
+        val members = (ids + listOfNotNull(payer) + explicit.keys).distinct()
+        val shares = if (custom == null) equalShares(amount ?: 0L, members)
+            else members.associateWith { explicit[it] ?: 0L }
+        SharedExpense(payer.orEmpty(), shares)
     }
-    if (kind.sharedSettlement) require(person.isNotEmpty()) { "نام شخص برای تسویهٔ مشترک را مشخص کنید." }
     val skip = kind.canSkipAccount && json.optBoolean("skipAccount") && shared?.payer.orEmpty().isEmpty()
     val balance = if (kind.sharedSettlement) ledger.sharedBalances(day)[person] ?: 0L else 0L
-    val effectiveAccount = if (skip || shared?.payer?.isNotEmpty() == true) "" else account.ifEmpty(::defaultAccount)
+    val effectiveAccount = if (skip || shared?.payer?.isNotEmpty() == true) "" else account
     val description = json.optString("description").take(512)
     val note = json.optString("note").take(512)
-    val entry = Entry(kind = kind, amount = amount ?: if (kind.sharedSettlement) kotlin.math.abs(balance) else 0L,
+    val entry = Entry(kind = kind, amount = amount ?: 0L,
         day = day, minute = time.hour * 60 + time.minute, account = effectiveAccount,
         target = target, person = if (shared != null) "" else person, category = category,
         description = if (kind.sharedSettlement) "" else description,
@@ -249,7 +218,7 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
             append("\n${sharedBalanceLabel(resulting)} پس از ثبت · ${money(kotlin.math.abs(resulting))}")
         }
         if (shared != null) {
-            append("\nپرداخت‌کننده · ${shared.payer.takeIf(String::isNotEmpty)?.let(ledger::personName) ?: "من"}")
+            if (payerKnown) append("\nپرداخت‌کننده · ${shared.payer.takeIf(String::isNotEmpty)?.let(ledger::personName) ?: "من"}")
             shared.shares.forEach { (id, value) ->
                 append("\n${if (id.isEmpty()) "سهم من" else ledger.personName(id)} · ${money(value)}")
             }
@@ -258,18 +227,20 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
     val edit = {
         dismiss()
         when {
-            kind == Kind.SHARED_EXPENSE -> sharedExpenseForm(draft = entry)
+            kind == Kind.SHARED_EXPENSE -> sharedExpenseForm(draft = entry, draftPayerKnown = payerKnown)
             kind.sharedSettlement -> sharedSettlementForm(person, draft = entry)
-            else -> entryForm(kind, personId = person.takeIf { kind.personRequired }.orEmpty(), draft = entry)
+            else -> entryForm(kind, draft = entry)
         }
     }
-    val quick = assistantFromWidget && entry.amount > 0 && (entry.skipAccount || effectiveAccount.isNotEmpty() ||
+    if (openForm) { edit(); return }
+    val quick = assistantFromWidget && !unresolved && entry.amount > 0 && (entry.skipAccount || effectiveAccount.isNotEmpty() ||
         shared?.payer?.isNotEmpty() == true) && (!kind.personRequired || person.isNotEmpty()) && when (kind) {
         Kind.TRANSFER -> target.isNotEmpty() && target != effectiveAccount
-        Kind.SHARED_EXPENSE -> shared != null && shared.shares.size >= 2
+        Kind.SHARED_EXPENSE -> payerKnown && shared != null && shared.shares.size >= 2 && shared.shares.values.sum() == entry.amount
         Kind.SHARED_PAY -> balance < 0 && entry.amount <= -balance
         Kind.SHARED_RECEIVE -> balance > 0 && entry.amount <= balance
         Kind.COLLECT, Kind.REPAY, Kind.LOAN_PAY -> false
+        Kind.GOAL_IN, Kind.GOAL_OUT -> reference.isNotEmpty()
         else -> true
     } && !ledger.entries.any { it.kind == kind && it.day == day && it.amount == entry.amount && it.account == entry.account }
     val preview = modal("پیش‌نمایش تراکنش").setMessage(details).setNegativeButton("انصراف", null)
@@ -286,8 +257,7 @@ internal fun MainActivity.openAssistantDraft(json: JSONObject, dismiss: () -> Un
 }
 
 internal fun MainActivity.openAssistantReport(json: JSONObject, dismiss: () -> Unit) {
-    val types = listOf("overview", "income", "expense", "categories", "accounts", "people", "debts", "cash", "net", "compare", "top")
-    val type = types.indexOf(json.optString("report"))
+    val type = assistantReportTypes.indexOf(json.optString("report"))
     require(type >= 0) { "نوع گزارش را مشخص کنید." }
     val period = listOf("month", "last_month", "today", "year", "last_year").indexOf(json.optString("period")).coerceAtLeast(0)
     val from = assistantDate(json.optString("from"))

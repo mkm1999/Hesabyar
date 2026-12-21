@@ -2,6 +2,7 @@ package ir.hesabyar.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private val inferenceExecutor = Executors.newSingleThreadExecutor()
 
-internal fun <T> MainActivity.assistantWork(work: () -> T, done: (Result<T>) -> Unit) {
+internal fun <T> Activity.assistantWork(work: () -> T, done: (Result<T>) -> Unit) {
     inferenceExecutor.execute {
         val result = runCatching { work() }
         runOnUiThread { if (!isDestroyed && !isFinishing) done(result) }
@@ -71,7 +72,7 @@ internal class VoiceCapture(private val complete: (Result<ShortArray>) -> Unit) 
     }
 }
 
-internal fun MainActivity.showAssistant(micTest: Boolean = false) {
+internal fun MainActivity.showAssistant(micTest: Boolean = false, widgetRequest: String? = null) {
     if (!unlocked || !micTest && !assistantEnabled() || assistantDialog?.isShowing == true) return
     val models = AssistantModels(this)
     val form = Form(this)
@@ -79,6 +80,7 @@ internal fun MainActivity.showAssistant(micTest: Boolean = false) {
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
             InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
     input.filters = arrayOf(InputFilter.LengthFilter(700))
+    if (widgetRequest != null) input.setText(widgetRequest)
     input.isSaveEnabled = false
     input.imeOptions = input.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
     val status = text("", 13, ui.muted)
@@ -183,7 +185,7 @@ internal fun MainActivity.showAssistant(micTest: Boolean = false) {
     }
     submit?.setOnClickListener {
         if (!submit.isEnabled) return@setOnClickListener
-        val request = input.text.toString().trim()
+        val request = input.text.toString()
         if (request.isBlank()) { status.text = "ابتدا درخواست را بنویسید یا ضبط کنید."; return@setOnClickListener }
         val path = runCatching { models.inferenceFile(requireNotNull(language)) }.getOrElse {
             status.text = it.localizedMessage ?: "شروع مدل زبان ممکن نشد."
@@ -194,14 +196,15 @@ internal fun MainActivity.showAssistant(micTest: Boolean = false) {
         busy(true)
         status.visibility = View.GONE
         loading.visibility = View.VISIBLE
-        assistantWork({ parseAssistantJson(LocalInference.generate(path, assistantPrompt(request, inRials, today()))) }) { result ->
+        assistantWork({ LocalInference.interpret(path, request, inRials) }) { result ->
             if (!dialog.isShowing || !unlocked || !assistantEnabled()) return@assistantWork
             loading.visibility = View.GONE
             status.visibility = View.VISIBLE
             busy(false)
             result.mapCatching { json ->
                 when (json.optString("action")) {
-                    "entry" -> openAssistantDraft(ledger.verifyAssistantGroup(request, json), dialog::dismiss)
+                    "entry" -> openAssistantDraft(ledger.verifyAssistantGroup(request, json),
+                        openForm = widgetRequest != null, dismiss = dialog::dismiss)
                     "report" -> openAssistantReport(json, dialog::dismiss)
                     else -> throw IllegalArgumentException("درخواست را با نوع تراکنش یا نام گزارش و جزئیات بیشتر مشخص کنید.")
                 }
@@ -218,4 +221,5 @@ internal fun MainActivity.showAssistant(micTest: Boolean = false) {
         }
         input.text.clear()
     }
+    if (widgetRequest != null && submit?.isEnabled == true) submit.performClick()
 }

@@ -21,6 +21,9 @@
         </activity>
         <activity android:name=".AssistantWidgetActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="ir.hesabyar.app.assistant"/>
+        <activity android:name=".AssistantWidgetComposer" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="ir.hesabyar.app.widget_input"
+            android:theme="@style/WidgetInputTheme"/>
         <receiver android:name=".AssistantWidget" android:exported="false" android:label="@string/assistant_widget_label">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/assistant_widget"/>

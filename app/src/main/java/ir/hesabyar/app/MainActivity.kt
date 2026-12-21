@@ -52,6 +52,7 @@ open class MainActivity : Activity() {
     internal var pendingAssistantMic: ((Boolean) -> Unit)? = null
     internal var stopAssistantCapture: (() -> Unit)? = null
     private var widgetPending = false
+    private var widgetRequest: String? = null
     internal val assistantFromWidget get() = this is AssistantWidgetActivity
     private var personId = ""
     private var personBackPage = "اشخاص"
@@ -63,6 +64,9 @@ open class MainActivity : Activity() {
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         prefs = getSharedPreferences("private_settings", MODE_PRIVATE)
         widgetPending = assistantFromWidget
+        if (assistantFromWidget) {
+            widgetRequest = (lastNonConfigurationInstance as? String) ?: AssistantWidget.takeRequest(intent)
+        }
         hidden = prefs.getBoolean("hide", false)
         page = state?.getString("page") ?: "خانه"
         displayedDetail = state?.getString("section")?.let(RecordType::valueOf)
@@ -94,6 +98,8 @@ open class MainActivity : Activity() {
         outState.putString("person_back_section", personBackSection?.name)
         super.onSaveInstanceState(outState)
     }
+
+    override fun onRetainNonConfigurationInstance(): Any? = widgetRequest
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_SEND) {
@@ -234,7 +240,9 @@ open class MainActivity : Activity() {
                 pendingMessage?.let { message -> pendingMessage = null; importMessage(message) }
                 if (widgetPending) {
                     widgetPending = false
-                    if (assistantEnabled()) showAssistant() else go("تنظیمات")
+                    val request = widgetRequest
+                    widgetRequest = null
+                    if (assistantEnabled()) showAssistant(widgetRequest = request) else go("تنظیمات")
                 }
             }
         }

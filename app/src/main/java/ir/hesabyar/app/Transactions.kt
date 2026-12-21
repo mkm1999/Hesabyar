@@ -114,13 +114,14 @@ internal fun MainActivity.entryForm(
     val refs = if (settlement) {
         ledger.openItems(Long.MAX_VALUE).filter {
             (if (kind == Kind.COLLECT) it.entry.kind == Kind.LEND else it.entry.kind == Kind.BORROW) &&
-                (personId.isEmpty() || it.entry.person == personId) && (it.remaining > 0 || it.entry.id == old?.ref) &&
+                ((draft?.person ?: personId).isEmpty() || it.entry.person == (draft?.person ?: personId)) &&
+                (it.remaining > 0 || it.entry.id == old?.ref) &&
                 it.entry.day <= today()
         }
     } else emptyList()
     if (settlement && refs.isEmpty()) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
     val amount = form.field("مبلغ (${currency()})", inputAmount(old?.amount ?: initialAmount), amountInput)
-    val selectedAccount = if (previous != null) previous.account else draft?.account.orEmpty().ifEmpty { accountId.ifEmpty(::defaultAccount) }
+    val selectedAccount = old?.account ?: accountId.ifEmpty(::defaultAccount)
     val (account, skipAccount) = transactionAccount(form, "حساب", accounts, selectedAccount,
         old?.skipAccount == true, allowSkip = kind.canSkipAccount)
     val target = if (kind == Kind.TRANSFER) form.select("حساب مقصد", listOf("" to "انتخاب حساب مقصد") +
@@ -134,9 +135,33 @@ internal fun MainActivity.entryForm(
     val person = if (kind.personAllowed && !settlement && fixedPerson == null)
         personSelect(form, "شخص مرتبط", listOf(PersonOption("", "", "انتخاب نشده")) + personOptions(),
             old?.person.orEmpty()) else null
-    val ref = if (settlement) personSelect(form, "قرض مرتبط", refs.map {
+    val ref = if (settlement) personSelect(form, "قرض مرتبط",
+        (if (draft == null) emptyList() else listOf(PersonOption("", "", "انتخاب نشده"))) + refs.map {
         loanChoice(it).let { option -> option.copy(title = "${option.title} · ${option.subtitle}", subtitle = "") }
-    }, old?.ref?.takeIf { id -> refs.any { it.entry.id == id } } ?: reference.ifEmpty { refs.first().entry.id }) else null
+    }, old?.ref?.takeIf { id -> refs.any { it.entry.id == id } } ?:
+        if (draft != null) "" else reference.ifEmpty { refs.first().entry.id }) else null
+    var linkedDraft: Selection<String>? = null
+    var draftSlot: Selection<Int>? = null
+    if (draft != null && kind in setOf(Kind.GOAL_IN, Kind.GOAL_OUT, Kind.LOAN_PAY)) {
+        val isLoan = kind == Kind.LOAN_PAY
+        val options = ledger.items(if (isLoan) RecordType.LOAN else RecordType.GOAL).filterNot(Record::inactive)
+        val installment = Form(this).apply { layout.setPadding(0, 0, 0, 0) }
+        fun installments(loanId: String, selected: Int) {
+            installment.layout.removeAllViews()
+            val parts = ledger.record(loanId)?.let(ledger::loanSchedule).orEmpty().filter { it.remaining > 0 }
+            draftSlot = installment.select("شمارهٔ قسط", listOf(-1 to "انتخاب نشده") +
+                parts.map { it.index to "${number((it.index + 1).toString())} · ${money(it.remaining)}" },
+                selected.takeIf { value -> parts.any { it.index == value } } ?: -1)
+        }
+        linkedDraft = form.select(if (isLoan) "وام" else "هدف",
+            listOf("" to "انتخاب نشده") + options.map { it.id to it.name }, draft.ref) {
+            if (isLoan) installments(it, draft.slot.takeIf { _ -> draft.ref.isEmpty() } ?: -1)
+        }
+        if (isLoan) {
+            installments(draft.ref, draft.slot)
+            form.layout.addView(installment.layout)
+        }
+    }
     val due = if (borrow) form.day("سررسید قرض", old?.due, true) else null
     val description = form.field("شرح", old?.description.orEmpty())
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
@@ -157,11 +182,13 @@ internal fun MainActivity.entryForm(
     form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
         require(skipAccount.value || account.value.isNotEmpty()) { "حساب را انتخاب کنید." }
-        val linked = ref?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference
-        val partIndex = old?.slot ?: slot
+        val linked = ref?.value ?: linkedDraft?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference
+        require(ref == null && linkedDraft == null || linked.isNotEmpty()) { "قرض، وام یا هدف مرتبط را انتخاب کنید." }
+        val partIndex = draftSlot?.value ?: old?.slot ?: slot
         val charge = if (kind == Kind.LOAN_PAY) {
             val loan = requireNotNull(ledger.record(linked))
-            val part = Ledger(ledger.records, ledger.entries.filter { it.id != id }).loanSchedule(loan)[partIndex]
+            val part = Ledger(ledger.records, ledger.entries.filter { it.id != id }).loanSchedule(loan).getOrNull(partIndex)
+                ?: throw IllegalArgumentException("شمارهٔ قسط را انتخاب کنید.")
             require(value <= part.remaining) { "مبلغ از مانده این قسط بیشتر است." }
             part.feeFor(value)
         } else 0

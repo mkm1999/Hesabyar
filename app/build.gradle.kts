@@ -81,8 +81,8 @@ android {
         applicationId = "ir.hesabyar.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.3.7"
+        versionCode = 14
+        versionName = "1.3.9"
         testInstrumentationRunner = "ir.hesabyar.app.AppChecks"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {

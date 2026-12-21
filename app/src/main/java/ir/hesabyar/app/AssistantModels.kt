@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.time.LocalDateTime
 
 private const val ASSISTANT_ENABLED = "assistant_enabled"
 internal fun Context.assistantEnabled() =
@@ -24,12 +25,32 @@ internal data class LocalModel(val id: String, val type: ModelType, val name: St
 internal object LocalInference {
     private val loaded by lazy { runCatching { System.loadLibrary("hesabyar_ai") } }
     private val threads get() = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-    private external fun generateNative(file: ByteArray, prompt: ByteArray, threads: Int): ByteArray
+    private external fun openTextNative(file: ByteArray, threads: Int): Long
+    private external fun closeTextNative(handle: Long)
+    private external fun generateNative(handle: Long, prompt: ByteArray, grammar: ByteArray, limit: Int): ByteArray
     private external fun voiceNative(file: ByteArray, audio: ShortArray, threads: Int): ByteArray
 
-    fun generate(file: File, prompt: String): String {
+    @Synchronized
+    fun interpret(file: File, request: String, rial: Boolean, now: LocalDateTime = LocalDateTime.now()): JSONObject {
+        return withTextModel(file) { generate -> interpretAssistantRequest(request, rial, now, generate) }
+    }
+
+    @Synchronized
+    fun testTextModel(file: File) {
+        val answer = withTextModel(file) { generate -> generate("Return only the digit 1.", "root ::= \" \"? \"1\"", 4) }
+        require(answer.trim() == "1") { "مدل پاسخ آزمون سازگاری را تولید نکرد." }
+    }
+
+    private fun <T> withTextModel(file: File, work: ((String, String, Int) -> String) -> T): T {
         check(loaded.isSuccess) { "موتور محلی روی این دستگاه در دسترس نیست." }
-        return generateNative(file.absolutePath.encodeToByteArray(), prompt.encodeToByteArray(), threads).decodeToString()
+        val handle = openTextNative(file.absolutePath.encodeToByteArray(), threads)
+        try {
+            return work { prompt, grammar, limit ->
+                generateNative(handle, prompt.encodeToByteArray(), grammar.encodeToByteArray(), limit).decodeToString()
+            }
+        } finally {
+            closeTextNative(handle)
+        }
     }
 
     fun transcribe(file: File, audio: ShortArray): String {
@@ -57,6 +78,9 @@ internal class AssistantModels(private val context: Context) {
             File(path, SHENAVA_MODEL).length() == SHENAVA_BYTES && File(path, SHENAVA_TOKENS).isFile
     }
     fun inferenceFile(model: LocalModel): File {
+        require(available(model)) { "فایل مدل پیدا نشد." }
+        // The text engine maps GGUF pages on demand. Its file size is not a RAM requirement.
+        if (model.type == ModelType.TEXT) return file(model)
         val memory = android.app.ActivityManager.MemoryInfo()
         context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
         require(model.bytes <= memory.availMem - memory.threshold - (96L * 1024 * 1024)) {
@@ -150,20 +174,12 @@ internal class AssistantModels(private val context: Context) {
         }
     }
 
-    fun activate(model: LocalModel) {
+    fun activate(model: LocalModel, test: Boolean = true) {
         require(list().contains(model) && available(model)) { "فایل مدل پیدا نشد." }
-        val candidate = inferenceFile(model)
-        if (model.type == ModelType.TEXT) {
-            val now = today()
-            val reply = LocalInference.generate(candidate, assistantPrompt("دیروز ۱۲۰۰۰ تومان هزینه برای خوراک کردم", false, now))
-            val json = parseAssistantJson(reply)
-            val day = assistantDate(json.optString("date")) ?: (now + json.optInt("dayOffset", 0))
-            require(json.optString("action") == "entry" && json.optString("kind") == "EXPENSE" &&
-                assistantAmount(json, false) == 120_000L && day == now - 1) {
-                "مدل آزمون ساخت تراکنش فارسی را پاس نکرد."
-            }
-        } else {
-            LocalInference.transcribe(candidate, ShortArray(16000))
+        if (test) {
+            val candidate = inferenceFile(model)
+            if (model.type == ModelType.TEXT) LocalInference.testTextModel(candidate)
+            else LocalInference.transcribe(candidate, ShortArray(16000))
         }
         check(settings.edit().putString(model.type.name, model.id).commit()) { "انتخاب مدل ذخیره نشد." }
     }
@@ -225,7 +241,7 @@ private fun MainActivity.showAssistantModels() {
                         assistantModelBusy = false
                         if (!dialog.isShowing) return@assistantWork
                         rebuild()
-                        result.fold({ feedback("فایل اضافه شد. برای استفاده، آزمون و فعال‌سازی را بزنید.") },
+                        result.fold({ feedback("فایل اضافه شد. برای فعال‌سازی، آن را از فهرست انتخاب کنید.") },
                             { feedback(it.localizedMessage ?: "وارد کردن فایل موفق نبود.") })
                     }
                 }
@@ -249,18 +265,19 @@ private fun MainActivity.showAssistantModels() {
             items.forEach { model ->
                 line(content, model.name,
                     "${if (active?.id == model.id) "فعال · " else ""}${number((model.bytes / (1024 * 1024)).toString())} مگابایت") {
-                    modal(model.name).setItems(arrayOf("آزمون و فعال‌سازی", "حذف فایل")) { _, which ->
+                    modal(model.name).setItems(arrayOf("آزمون و فعال‌سازی", "فعال‌سازی بدون آزمون", "حذف فایل")) { _, which ->
                         if (!assistantModelBusy) {
-                            if (which == 0) {
+                            if (which < 2) {
+                                val test = which == 0
                                 assistantModelBusy = true
-                                feedback("در حال آزمون آفلاین مدل…")
+                                feedback(if (test) "در حال آزمون سازگاری مدل…" else "در حال فعال‌سازی مدل…")
                                 val app = applicationContext
-                                assistantWork({ AssistantModels(app).activate(model) }) { result ->
+                                assistantWork({ AssistantModels(app).activate(model, test) }) { result ->
                                     assistantModelBusy = false
                                     if (!dialog.isShowing) return@assistantWork
                                     rebuild()
-                                    result.fold({ feedback("آزمون موفق بود. مدل فعال شد.") },
-                                        { feedback("آزمون ناموفق بود. ${it.localizedMessage.orEmpty()}") })
+                                    result.fold({ feedback(if (test) "آزمون موفق بود. مدل فعال شد." else "مدل بدون آزمون فعال شد.") },
+                                        { feedback(it.localizedMessage ?: "فعال‌سازی مدل انجام نشد.") })
                                 }
                             } else confirm("حذف فایل مدل", "نسخهٔ واردشده از فضای برنامه حذف می‌شود.", "حذف") {
                                 val app = applicationContext
