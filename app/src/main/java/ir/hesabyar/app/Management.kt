@@ -340,6 +340,18 @@ internal fun MainActivity.chooseChequeClearance(record: Record, form: Form? = nu
     val kind = if (record.extra == 1L) "درآمد" else "هزینه"
     modal("نحوه ثبت وصول چک")
         .setItems(arrayOf("فقط تغییر وضعیت چک", "تغییر وضعیت و ثبت $kind")) { _, which ->
-            runChange(onSuccess, form) { store.saveCheque(record, book = which == 1) }
+            if (which == 0) runChange(onSuccess, form) { store.saveCheque(record, book = false) }
+            else {
+                val transaction = Form(this)
+                val receipt = ReceiptField(this, transaction)
+                transaction.show("ثبت وصول چک") {
+                    val image = receipt.image
+                    runChange(onSuccess = {
+                        form?.dialog?.dismiss()
+                        onSuccess()
+                    }, form = transaction) { store.saveCheque(record, image = image) }
+                    false
+                }
+            }
         }.setNegativeButton("انصراف", null).showRtl()
 }

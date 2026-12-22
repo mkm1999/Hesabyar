@@ -7,6 +7,7 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
                                     receivedAt: LocalDateTime? = null) {
     val old = previous ?: preset ?: Record(type, name = "", day = if (type == RecordType.BUDGET) budgetMonth else today())
     val form = Form(this)
+    val receipt = if (type == RecordType.LOAN && previous == null) ReceiptField(this, form) else null
     val name = form.field("نام", old.name)
     val currentKinds = listOf(Kind.EXPENSE.name to Kind.EXPENSE.title, Kind.INCOME.name to Kind.INCOME.title)
     val mode = when (type) {
@@ -97,9 +98,10 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
         if (type == RecordType.CHEQUE && selected.mode == chequeModes[1] && previous?.mode != chequeModes[1]) {
             chooseChequeClearance(selected, form = form)
         } else {
+            val image = receipt?.image
             runChange(form = form) {
                 if (type == RecordType.CHEQUE) store.saveCheque(selected, book = selected.quantity == 1)
-                else store.save(selected, receivedOn = receivedOn, receivedMinute = receiptTime?.value ?: 0)
+                else store.save(selected, receivedOn = receivedOn, receivedMinute = receiptTime?.value ?: 0, image = image)
                 if (type == RecordType.RULE) store.postRules(today())
             }
         }

@@ -1,6 +1,5 @@
 package ir.hesabyar.app
 
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.text.InputType
 import android.widget.ImageView
@@ -131,6 +130,7 @@ internal fun MainActivity.entryForm(
     val selectedRef = refs.firstOrNull { it.entry.id == old?.ref || it.entry.id == reference }
         ?: refs.firstOrNull().takeIf { draft == null || relatedPerson.isNotEmpty() }
     val defaultSettlement = selectedRef?.remaining?.takeIf { draft != null && draft.amount == 0L }
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true, initial = copyImage)
     val amount = form.field("مبلغ (${currency()})", inputAmount(defaultSettlement ?: old?.amount ?: initialAmount), amountInput)
     val suggestAmount = amountSuggestion(amount, defaultSettlement)
     val selectedAccount = old?.account ?: accountId.ifEmpty(::defaultAccount)
@@ -182,19 +182,6 @@ internal fun MainActivity.entryForm(
     val description = form.field("شرح", old?.description.orEmpty())
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
     val tags = form.field("برچسب‌ها", old?.tags.orEmpty())
-    var image = copyImage
-    var removeImage = false
-    val receipt = action(if (old?.receipt == true || image != null) "تغییر تصویر رسید" else "افزودن تصویر رسید") {}
-    receipt.setOnClickListener {
-        pendingReceipt = { image = it; removeImage = false; receipt.text = "تصویر رسید انتخاب شد" }
-        @Suppress("DEPRECATION")
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 11)
-    }
-    form.layout.addView(receipt)
-    if (old?.receipt == true || copyImage != null) {
-        space(form.layout, 6)
-        form.layout.addView(action("حذف تصویر رسید") { removeImage = true; image = null; receipt.text = "تصویر رسید حذف شد" })
-    }
     form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
         val selectedDay = requireNotNull(date.value) { "تاریخ تراکنش را انتخاب کنید." }
@@ -225,8 +212,8 @@ internal fun MainActivity.entryForm(
                 (!entry.kind.personAllowed || it.person == entry.person) &&
                 it.ref == entry.ref && it.category == entry.category && it.description.searchKey() == entry.description.searchKey()
         }
-        val selectedImage = image
-        val dropReceipt = removeImage
+        val selectedImage = receipt.image
+        val dropReceipt = receipt.removed
         fun saveEntry() = runChange(form = form) { store.save(entry, selectedImage, dropReceipt) }
         if (similar && ledger.entries.none { it.id == id }) {
             confirm("تراکنش مشابه", "تراکنشی با همین مبلغ و مشخصات برای این تاریخ ثبت شده است.", "ثبت دوباره", ::saveEntry)
@@ -255,6 +242,22 @@ internal fun MainActivity.entryDetail(entry: Entry) {
         }
     }
     if (entry.charge > 0) line(sheet, "سود و کارمزد پرداختی", trailing = money(entry.charge))
+    sheet.addView(action(if (entry.receipt) "مدیریت تصویر رسید" else "افزودن تصویر رسید") {
+        val form = Form(this)
+        val receipt = ReceiptField(this, form, existing = entry.receipt)
+        form.show("تصویر رسید") {
+            val image = receipt.image
+            if (image == null && !receipt.removed) true
+            else {
+                runChange(onSuccess = {
+                    dialog.dismiss()
+                    ledger.entries.find { it.id == entry.id }?.let(::entryDetail)
+                }, form = form) { store.saveReceipt(entry.id, image) }
+                false
+            }
+        }
+    })
+    space(sheet, 6)
     store.receipt(entry.id)?.let { image ->
         sheet.addView(ImageView(this).apply {
             adjustViewBounds = true

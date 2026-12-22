@@ -14,6 +14,7 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
     val participants = (existing?.shares?.keys?.toList() ?: listOfNotNull("", initialPerson.takeIf(String::isNotEmpty))).toMutableList()
     val name: (String) -> String = { if (it.isEmpty()) "من" else ledger.personName(it) }
     var payer = if (draft != null && !draftPayerKnown) null else existing?.payer.orEmpty()
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     val total = form.field("مبلغ کل (${currency()})", inputAmount(old?.amount ?: 0), amountInput)
     val participantsPanel = column()
     form.layout.addView(participantsPanel)
@@ -99,7 +100,9 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
         val entry = Entry(id = id, kind = Kind.SHARED_EXPENSE, amount = value, day = selectedDay, minute = time.value,
             account = if (selectedPayer.isEmpty()) account.value else "", category = category.value, description = description.text.toString().trim(),
             note = note.text.toString().trim(), shared = SharedExpense(selectedPayer, shares), skipAccount = skipPaymentAccount)
-        fun save() = runChange(form = form) { store.save(entry) }
+        val image = receipt.image
+        val removeImage = receipt.removed
+        fun save() = runChange(form = form) { store.save(entry, image, removeImage) }
         if (previous == null && ledger.entries.any { it.kind == entry.kind && it.day == entry.day && it.amount == entry.amount &&
                 it.account == entry.account && it.shared == entry.shared && it.description == entry.description }) {
             confirm("خرج مشترک مشابه", "صورتحسابی با همین مشخصات برای این تاریخ ثبت شده است.", "ثبت دوباره", ::save)
@@ -114,6 +117,7 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
     val form = Form(this)
     val id = old?.id ?: newId()
     val chosenDay = old?.day ?: today()
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     var selectedPerson = personId
     fun balanceFor(person: String, day: Long) = ledger.sharedBalances(day, previous?.id)[person] ?: 0
     val balance = balanceFor(personId, chosenDay)
@@ -166,7 +170,9 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
         val entry = Entry(id = id, kind = direction.value, amount = value, account = account.value, day = date, minute = time.value,
             person = selectedPerson, note = note.text.toString().trim(), skipAccount = skipAccount.value)
         val after = Math.addExact(current, entry.sharedSettlementDelta)
-        fun save() = runChange(form = form) { store.save(entry, expectedSharedBalance = current) }
+        val image = receipt.image
+        val removeImage = receipt.removed
+        fun save() = runChange(form = form) { store.save(entry, image, removeImage, expectedSharedBalance = current) }
         val reversesOrIncreasesBalance = after != 0L &&
             (current == 0L || (after > 0) != (current > 0) || kotlin.math.abs(after) > kotlin.math.abs(current))
         if (reversesOrIncreasesBalance) {

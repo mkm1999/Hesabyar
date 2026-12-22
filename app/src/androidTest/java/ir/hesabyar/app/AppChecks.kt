@@ -121,7 +121,10 @@ class AppChecks : Instrumentation() {
             val now = today()
             val loan = Record(RecordType.LOAN, name = "Loan", account = "cash-default", amount = 10_000, extra = 801,
                 day = PersianDate.shift(now, 1), quantity = 3)
-            store.save(loan)
+            val receipt = byteArrayOf(1, 2, 3)
+            store.save(loan, image = receipt)
+            val draw = store.snapshot().entries.single { it.kind == Kind.LOAN_DRAW }
+            check(draw.receipt && store.receipt(draw.id)!!.contentEquals(receipt))
             val parts = store.snapshot().loanSchedule(loan)
             check(parts.sumOf(LoanPart::principal) == 10_000L)
             check(parts.sumOf(LoanPart::fee) == 801L)
@@ -142,9 +145,15 @@ class AppChecks : Instrumentation() {
                 account = "cash-default", amount = 4_000, extra = 1)
             store.saveCheque(cheque)
             check(store.snapshot().entries.sumOf(Entry::income) == 0L)
-            store.saveCheque(cheque.copy(mode = chequeModes[1]))
+            store.saveCheque(cheque.copy(mode = chequeModes[1]), image = receipt)
             store.saveCheque(cheque.copy(mode = chequeModes[1]))
             check(store.snapshot().entries.sumOf(Entry::income) == 4_000L)
+            val cleared = store.snapshot().entries.single { it.occurrence == "cheque:${cheque.id}" }
+            check(store.receipt(cleared.id)!!.contentEquals(receipt))
+            store.saveReceipt(cleared.id, null)
+            check(store.receipt(cleared.id) == null)
+            store.saveReceipt(cleared.id, receipt)
+            check(store.snapshot().entries.single { it.id == cleared.id } == cleared)
             reject { store.saveCheque(cheque.copy(mode = chequeModes[2])) }
             val tracked = cheque.copy(id = newId(), detail = "456", mode = chequeModes[1])
             store.saveCheque(tracked, book = false)
@@ -446,6 +455,7 @@ class AppChecks : Instrumentation() {
                     activity.sharedExpenseForm(initialPerson = person.id)
                     val expense = activity.openModals.last()
                     val expenseRoot = expense.window!!.decorView
+                    check("افزودن تصویر رسید" in texts(expenseRoot))
                     val inputs = views(expenseRoot).filterIsInstance<android.widget.EditText>().toList()
                     inputs.first { it.hint.toString().startsWith("مبلغ کل") }.setText("900")
                     fun shares() = views(expenseRoot).filterIsInstance<android.widget.EditText>()
@@ -515,6 +525,7 @@ class AppChecks : Instrumentation() {
                     check(homeMenu.performItemClick(null, homeChoices.indexOf("تسویهٔ مشترک"), 0))
                     val homeSettlement = activity.openModals.last()
                     val settlementRoot = homeSettlement.window!!.decorView
+                    check("افزودن تصویر رسید" in texts(settlementRoot))
                     check("تسویهٔ حساب مشترک" in texts(settlementRoot))
                     val combo = views(settlementRoot).filterIsInstance<TextView>().first { it.text.toString().startsWith("انتخاب شخص") }
                     check(combo.performClick())
@@ -583,6 +594,7 @@ class AppChecks : Instrumentation() {
                             "خرج مشترک.۴۵۰۰.همکار دستیار")
                         check(assistant.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
                         val draftRoot = activity.openModals.last().window!!.decorView
+                        check("افزودن تصویر رسید" in texts(draftRoot))
                         check(texts(draftRoot).containsAll(listOf(contact.detail, "من", activity.date(today()),
                             activity.ledger.name(activity.defaultAccount()))))
                         val time = java.time.LocalTime.now().withSecond(0).withNano(0)
@@ -612,6 +624,7 @@ class AppChecks : Instrumentation() {
                         fun inspect(kind: Kind, vararg fields: Pair<PatternField, String>, checkForm: (View) -> Unit) {
                             activity.openPatternDraft(PatternTransaction(kind, fields.toMap()))
                             val dialog = activity.openModals.last()
+                            check("افزودن تصویر رسید" in texts(dialog.window!!.decorView))
                             checkForm(dialog.window!!.decorView)
                             dialog.dismiss()
                         }
@@ -719,10 +732,127 @@ class AppChecks : Instrumentation() {
                 prefs.edit().putBoolean("assistant_enabled", original).putBoolean("biometric", originalBiometric).commit()
             }
         }
+        case("پیوست و ذخیرهٔ رسید از خانه، تراکنش‌ها، دستیار و ویجت") {
+            val fixture = java.io.File.createTempFile("receipt-input", ".jpg", targetContext.cacheDir)
+            val outputFile = java.io.File.createTempFile("receipt-output", ".jpg", targetContext.cacheDir)
+            android.graphics.Bitmap.createBitmap(24, 16, android.graphics.Bitmap.Config.ARGB_8888).let { bitmap ->
+                bitmap.eraseColor(android.graphics.Color.RED)
+                fixture.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it)) }
+                bitmap.recycle()
+            }
+            val prefs = targetContext.getSharedPreferences("private_settings", android.content.Context.MODE_PRIVATE)
+            val enabled = prefs.getBoolean("assistant_enabled", false)
+            val hostIntent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            fun chooseExpense(activity: MainActivity) {
+                val list = activity.openModals.last().listView
+                val index = (0 until list.count).single { list.adapter.getItem(it) == Kind.EXPENSE.title }
+                check(list.performItemClick(null, index, list.adapter.getItemId(index)))
+            }
+            fun exercise(intent: Intent, open: (MainActivity) -> Unit) {
+                val activity = startActivitySync(intent) as MainActivity
+                val description = "رسید آزمون ${newId()}"
+                var entryId: String? = null
+                try {
+                    awaitUi {
+                        activity.unlocked && activity.ledger.records.isNotEmpty() &&
+                            (activity !is AssistantWidgetActivity || if (AssistantWidget.isManual(intent)) {
+                                activity.openModals.any { it.listView?.count == Kind.entries.size }
+                            } else activity.assistantDialog?.isShowing == true)
+                    }
+                    val pick = addMonitor(android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addDataType("image/*")
+                    },
+                        ActivityResult(Activity.RESULT_OK, Intent().setData(android.net.Uri.fromFile(fixture))), true)
+                    val dialog = try {
+                        var shown: android.app.AlertDialog? = null
+                        runOnMainSync {
+                            open(activity)
+                            shown = activity.openModals.last()
+                            val root = shown!!.window!!.decorView
+                            val fields = views(root).filterIsInstance<android.widget.EditText>().toList()
+                            fields.first { it.hint.toString().startsWith("مبلغ (") }.setText("1200")
+                            fields.first { it.hint == "شرح" }.setText(description)
+                            clickText(root, "افزودن تصویر رسید")
+                        }
+                        check(pick.hits == 1)
+                        requireNotNull(shown)
+                    } finally { removeMonitor(pick) }
+                    awaitUi { texts(dialog.window!!.decorView).any { it.startsWith("تصویر رسید انتخاب شد") } }
+                    runOnMainSync { check(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()) }
+                    awaitUi { activity.ledger.entries.any { it.description == description && it.receipt } }
+                    val create = addMonitor(android.content.IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addDataType("image/jpeg")
+                    },
+                        ActivityResult(Activity.RESULT_OK, Intent().setData(android.net.Uri.fromFile(outputFile))), true)
+                    try {
+                        runOnMainSync {
+                            val entry = activity.ledger.entries.single { it.description == description }
+                            entryId = entry.id
+                            activity.entryDetail(entry)
+                            val detail = activity.openModals.last().window!!.decorView
+                            check(views(detail).single { it.contentDescription == "تصویر رسید" }.performLongClick())
+                        }
+                        check(create.hits == 1)
+                        val saved = requireNotNull(activity.store.receipt(requireNotNull(entryId)))
+                        awaitUi { outputFile.length() == saved.size.toLong() }
+                        check(outputFile.readBytes().contentEquals(saved))
+                        outputFile.writeBytes(byteArrayOf())
+                    } finally { removeMonitor(create) }
+                } finally {
+                    entryId?.let(activity.store::removeEntry)
+                    runOnMainSync { activity.finish() }
+                    waitForIdleSync()
+                }
+            }
+            try {
+                prefs.edit().putBoolean("assistant_enabled", true).commit()
+                exercise(hostIntent) { activity ->
+                    activity.go("خانه")
+                    clickText(activity.window.decorView, "＋  ثبت تراکنش")
+                    chooseExpense(activity)
+                }
+                exercise(hostIntent) { activity ->
+                    activity.go("تراکنش‌ها")
+                    clickText(activity.window.decorView, "＋  تراکنش جدید")
+                    chooseExpense(activity)
+                }
+                fun fillAssistant(activity: MainActivity) {
+                    val dialog = requireNotNull(activity.assistantDialog)
+                    views(dialog.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("هزینه.۱۲۰۰")
+                    check(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                exercise(hostIntent) { activity ->
+                    check(views(activity.window.decorView).first { it.contentDescription == "دستیار آفلاین" }.performClick())
+                    fillAssistant(activity)
+                }
+                exercise(AssistantWidget.protectedIntent(targetContext, manual = true), ::chooseExpense)
+                exercise(AssistantWidget.protectedIntent(targetContext), ::fillAssistant)
+            } finally {
+                prefs.edit().putBoolean("assistant_enabled", enabled).commit()
+                fixture.delete()
+                outputFile.delete()
+            }
+        }
         output.appendLine("$count checks, $failed failures")
         finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", "\n$output")
         })
+    }
+
+    private fun awaitUi(predicate: () -> Boolean) {
+        repeat(150) {
+            var ready = false
+            runOnMainSync { ready = predicate() }
+            if (ready) return
+            Thread.sleep(40)
+        }
+        error("UI or file operation did not complete")
+    }
+
+    private fun clickText(root: View, label: String) {
+        check(views(root).filterIsInstance<TextView>().single { it.text == label && it.isClickable }.performClick())
     }
 
     private fun views(root: View): Sequence<View> = sequence {

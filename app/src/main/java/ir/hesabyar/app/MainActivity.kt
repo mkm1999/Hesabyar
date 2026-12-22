@@ -41,7 +41,6 @@ open class MainActivity : Activity() {
     private var automaticBiometric: (() -> Unit)? = null
     private var automaticBiometricAttempted = false
     internal var biometricRequest: android.os.CancellationSignal? = null
-    internal var pendingReceipt: ((ByteArray) -> Unit)? = null
     internal var pendingFile: ((android.net.Uri) -> Unit)? = null
     internal var pendingMessage: String? = null
     internal var displayedDetail: RecordType? = null
@@ -104,7 +103,7 @@ open class MainActivity : Activity() {
         assistantDialog?.dismiss()
         automaticBiometric = null
         cancelBiometricPrompt()
-        if (pendingFile == null && pendingReceipt == null && (prefs.contains("pass_hash") || prefs.getBoolean("biometric", false))) {
+        if (pendingFile == null && (prefs.contains("pass_hash") || prefs.getBoolean("biometric", false))) {
             unlocked = false
             relockOnResume = true
         }
@@ -148,13 +147,6 @@ open class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
         when (requestCode) {
-            11 -> {
-                val callback = pendingReceipt
-                pendingReceipt = null
-                if (resultCode == RESULT_OK && uri != null && callback != null) {
-                    background({ readReceipt(this, uri) }, callback)
-                }
-            }
             12 -> {
                 val callback = pendingFile
                 pendingFile = null

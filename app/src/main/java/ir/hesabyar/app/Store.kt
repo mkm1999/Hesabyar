@@ -62,12 +62,14 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
         return Ledger(records, entries)
     }
 
-    fun save(record: Record, receivedOn: Long = today(), receivedMinute: Int = 0) = atomic { db ->
+    fun save(record: Record, receivedOn: Long = today(), receivedMinute: Int = 0, image: ByteArray? = null) = atomic { db ->
         val old = readLedger(db)
         if (record.type == RecordType.LOAN && old.record(record.id) == null) {
             requireActiveAccount(old, record.account)
-            putEntry(db, Entry(kind = Kind.LOAN_DRAW, amount = record.amount, day = receivedOn, minute = receivedMinute, account = record.account,
-                description = record.name, ref = record.id))
+            val entry = Entry(kind = Kind.LOAN_DRAW, amount = record.amount, day = receivedOn, minute = receivedMinute,
+                account = record.account, description = record.name, ref = record.id)
+            putEntry(db, entry)
+            if (image != null) putImage(db, entry.id, image)
         }
         if (record.type == RecordType.LOAN && old.record(record.id) != null) {
             val previous = old.record(record.id)!!
@@ -86,7 +88,6 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
             require(current == expectedSharedBalance) { "ماندهٔ مشترک تغییر کرده است. ثبت را دوباره بررسی کنید." }
         }
         if (entry.kind == Kind.TRANSFER && previous?.target != entry.target) requireActiveAccount(old, entry.target)
-        require(image == null || image.size in 1..MAX_RECEIPT) { "اندازه تصویر مجاز نیست." }
         putEntry(db, entry)
         if (removeImage) db.delete("receipts", "entry_id = ?", arrayOf(entry.id))
         if (image != null) putImage(db, entry.id, image)
@@ -115,15 +116,17 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
         validate(readLedger(db))
     }
 
-    fun saveCheque(record: Record, book: Boolean = true) = atomic { db ->
+    fun saveCheque(record: Record, book: Boolean = true, image: ByteArray? = null) = atomic { db ->
         require(record.type == RecordType.CHEQUE)
         val ledger = readLedger(db)
         val existing = ledger.entries.find { it.occurrence == "cheque:${record.id}" }
         if (record.mode == "وصول‌شده" && existing == null && book) {
             requireActiveAccount(ledger, record.account)
-            putEntry(db, Entry(kind = if (record.extra == 1L) Kind.INCOME else Kind.EXPENSE,
+            val entry = Entry(kind = if (record.extra == 1L) Kind.INCOME else Kind.EXPENSE,
                 amount = record.amount, account = record.account, person = record.link, description = record.name,
-                ref = record.id, occurrence = "cheque:${record.id}"))
+                ref = record.id, occurrence = "cheque:${record.id}")
+            putEntry(db, entry)
+            if (image != null) putImage(db, entry.id, image)
         } else if (existing != null) {
             require(record.mode == "وصول‌شده" && record.amount == existing.amount && record.account == existing.account &&
                 record.link == existing.person && record.extra == if (existing.kind == Kind.INCOME) 1L else 0L) {
@@ -136,6 +139,11 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
 
     fun receipt(id: String): ByteArray? = readableDatabase.rawQuery("SELECT image FROM receipts WHERE entry_id = ?", arrayOf(id))
         .use { if (it.moveToFirst()) it.getBlob(0) else null }
+
+    fun saveReceipt(id: String, image: ByteArray?) = atomic { db ->
+        if (image == null) db.delete("receipts", "entry_id = ?", arrayOf(id))
+        else putImage(db, id, image)
+    }
 
     fun postRules(until: Long): Int = atomic { db ->
         val ledger = readLedger(db)
@@ -240,6 +248,7 @@ internal class Store(context: Context, name: String = "hesabyar.db") : SQLiteOpe
         }
     }
     private fun putImage(db: SQLiteDatabase, id: String, image: ByteArray) {
+        require(image.size in 1..MAX_RECEIPT) { "اندازه تصویر مجاز نیست." }
         db.insertWithOnConflict("receipts", null, ContentValues().apply {
             put("entry_id", id)
             put("image", image)
