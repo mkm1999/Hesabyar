@@ -3,7 +3,7 @@ package ir.hesabyar.app
 import android.text.InputType
 
 internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null, preset: Record? = null,
-                                    loanDay: Long? = null, loanMinute: Int = 0) {
+                                    assistantTiming: AssistantTiming? = null) {
     val old = previous ?: preset ?: Record(type, name = "", day = if (type == RecordType.BUDGET) budgetMonth else today())
     val form = Form(this)
     val name = form.field("نام", old.name)
@@ -39,7 +39,7 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
     }
     val account = if (type in setOf(RecordType.CHEQUE, RecordType.LOAN, RecordType.RULE))
         form.select("حساب مرتبط", accountChoices(old.account),
-            if (loanDay != null) old.account else old.account.ifEmpty(::defaultAccount)) else null
+            if (assistantTiming != null) old.account else old.account.ifEmpty(::defaultAccount)) else null
     val amountLabel = when (type) {
         RecordType.ACCOUNT -> "موجودی اولیه"
         RecordType.LOAN -> "اصل وام"
@@ -53,18 +53,19 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
         RecordType.ACCOUNT -> form.day("تاریخ افتتاح", old.day)
         RecordType.BUDGET -> form.day("یکی از روزهای ماه بودجه", old.day)
         RecordType.LOAN -> form.day("سررسید اولین قسط",
-            if (loanDay != null) preset?.day?.takeIf { it != 0L } else previous?.day ?: preset?.day ?: PersianDate.shift(today(), 1))
+            if (assistantTiming != null) preset?.day?.takeIf { it != Long.MIN_VALUE } else previous?.day ?: preset?.day ?: PersianDate.shift(today(), 1))
         RecordType.RULE -> form.day("تاریخ اجرای بعدی", if (previous == null && preset == null) today() + 1 else old.day)
         RecordType.GOAL -> form.day("تاریخ هدف", previous?.day ?: PersianDate.shift(today(), 1))
         RecordType.CHEQUE -> form.day("سررسید چک", old.day)
         else -> null
     }
-    val receiptDay = if (type == RecordType.LOAN && previous == null && loanDay != null) form.day("تاریخ دریافت وام", loanDay) else null
-    val receiptTime = if (receiptDay != null) form.time(loanMinute) else null
+    val receiptDay = if (type == RecordType.LOAN && previous == null && assistantTiming != null)
+        form.day("تاریخ دریافت وام", assistantTiming.day) else null
+    val receiptTime = if (receiptDay != null && assistantTiming != null) form.time(assistantTiming.minute) else null
     val fee = if (type == RecordType.LOAN) form.field("مجموع سود و کارمزد (${currency()})", inputAmount(old.extra), amountInput) else null
     val quantity = when (type) {
         RecordType.LOAN -> form.field("تعداد اقساط",
-            (old.quantity.takeIf { it > 0 } ?: 12.takeIf { loanDay == null })?.toString()?.let(::number).orEmpty(),
+            (old.quantity.takeIf { it > 0 } ?: 12.takeIf { assistantTiming == null })?.toString()?.let(::number).orEmpty(),
             InputType.TYPE_CLASS_NUMBER)
         RecordType.BUDGET -> form.field("آستانهٔ هشدار (درصد)", number((old.quantity.takeIf { it > 0 } ?: 80).toString()), InputType.TYPE_CLASS_NUMBER)
         else -> null
@@ -77,7 +78,9 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
     val icon = if (color != null) form.select("آیکون", recordIcons, old.icon.ifEmpty { "●" }) else null
     val note = form.field("یادداشت", old.note, multiline = true)
     form.show(if (previous == null) "ثبت · ${sectionTitle(type)}" else "ویرایش · ${previous.name}") {
-        require(loanDay == null || day?.value != null) { "سررسید اولین قسط را انتخاب کنید." }
+        require(assistantTiming == null || day?.value != null) { "سررسید اولین قسط را انتخاب کنید." }
+        require(receiptDay == null || receiptDay.value != null) { "تاریخ دریافت وام را انتخاب کنید." }
+        require(receiptTime == null || receiptTime.value >= 0) { "ساعت دریافت وام را انتخاب کنید." }
         val d = day?.value ?: old.day
         val receivedOn = receiptDay?.value ?: today()
         val input = amount?.text?.toString().orEmpty()

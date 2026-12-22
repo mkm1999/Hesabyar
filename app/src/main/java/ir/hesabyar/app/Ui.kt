@@ -397,10 +397,14 @@ internal class Form(private val host: MainActivity) {
     }
     fun time(initial: Int): Selection<Int> {
         val selected = Selection(initial)
-        fun timeLabel() = host.number("%02d:%02d".format(java.util.Locale.ROOT, selected.value / 60, selected.value % 60))
+        fun timeLabel() = if (selected.value < 0) "انتخاب ساعت" else
+            host.number("%02d:%02d".format(java.util.Locale.ROOT, selected.value / 60, selected.value % 60))
         label("ساعت")
         val button = host.action(timeLabel()) {}
-        button.setOnClickListener { host.pickTime(selected.value) { selected.value = it; button.text = timeLabel() } }
+        button.setOnClickListener {
+            val start = selected.value.takeIf { it >= 0 } ?: java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+            host.pickTime(start) { selected.value = it; button.text = timeLabel() }
+        }
         layout.addView(button)
         host.space(layout)
         return selected

@@ -7,11 +7,9 @@
         <item name="android:colorAccent">#245BB1</item>
         <item name="android:windowBackground">#F0F4FA</item>
     </style>
-    <style name="WidgetInputTheme" parent="AppTheme">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowNoTitle">true</item>
-    </style>
+    <string name="assistant_widget_input">الگوی تراکنش را بنویسید</string>
+    <string name="assistant_widget_add">＋</string>
+    <string name="assistant_widget_add_description">ثبت دستی تراکنش</string>
     <style name="AccentBlue"><item name="android:colorAccent">#245BB1</item></style>
     <style name="AccentBlueDark"><item name="android:colorAccent">#AECFFF</item></style>
     <style name="AccentGreen"><item name="android:colorAccent">#076B55</item></style>

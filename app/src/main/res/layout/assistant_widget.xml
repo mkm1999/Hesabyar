@@ -17,25 +17,19 @@
         android:maxLines="2"
         android:paddingStart="10dp"
         android:paddingEnd="6dp"
-        android:text="درخواست را بنویسید"
+        android:text="@string/assistant_widget_input"
         android:textColor="#E1EDFF"
         android:textSize="12sp"/>
-    <ImageButton
-        android:id="@+id/assistant_widget_mic"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:background="@android:color/transparent"
-        android:contentDescription="ضبط درخواست صوتی"
-        android:scaleType="center"
-        android:src="@drawable/assistant_widget_mic_icon"/>
     <TextView
-        android:id="@+id/assistant_widget_submit"
+        android:id="@+id/assistant_widget_add"
         android:layout_width="48dp"
         android:layout_height="48dp"
+        android:layout_marginStart="8dp"
         android:background="@drawable/assistant_widget_submit_background"
         android:gravity="center"
-        android:text="ثبت"
+        android:text="@string/assistant_widget_add"
+        android:contentDescription="@string/assistant_widget_add_description"
         android:textColor="#132B4F"
-        android:textSize="14sp"
+        android:textSize="24sp"
         android:textStyle="bold"/>
 </LinearLayout>

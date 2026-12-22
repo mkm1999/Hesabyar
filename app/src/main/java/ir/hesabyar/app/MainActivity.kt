@@ -48,11 +48,7 @@ open class MainActivity : Activity() {
     internal var displayedDetail: RecordType? = null
     internal val openModals = linkedSetOf<AlertDialog>()
     internal var assistantDialog: AlertDialog? = null
-    internal var assistantModelBusy = false
-    internal var pendingAssistantMic: ((Boolean) -> Unit)? = null
-    internal var stopAssistantCapture: (() -> Unit)? = null
     private var widgetPending = false
-    private var widgetRequest: String? = null
     internal val assistantFromWidget get() = this is AssistantWidgetActivity
     private var personId = ""
     private var personBackPage = "اشخاص"
@@ -64,9 +60,6 @@ open class MainActivity : Activity() {
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         prefs = getSharedPreferences("private_settings", MODE_PRIVATE)
         widgetPending = assistantFromWidget
-        if (assistantFromWidget) {
-            widgetRequest = (lastNonConfigurationInstance as? String) ?: AssistantWidget.takeRequest(intent)
-        }
         hidden = prefs.getBoolean("hide", false)
         page = state?.getString("page") ?: "خانه"
         displayedDetail = state?.getString("section")?.let(RecordType::valueOf)
@@ -87,6 +80,8 @@ open class MainActivity : Activity() {
                 if (!goBackInApp()) finishAfterTransition()
             }
         }
+        val app = applicationContext
+        io.execute { removeRetiredAssistantModels(app) }
         ReminderService.schedule(this)
     }
 
@@ -99,7 +94,6 @@ open class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    override fun onRetainNonConfigurationInstance(): Any? = widgetRequest
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_SEND) {
@@ -109,8 +103,7 @@ open class MainActivity : Activity() {
     }
     override fun onStop() {
         super.onStop()
-        if (pendingAssistantMic == null) assistantDialog?.dismiss()
-        stopAssistantCapture?.invoke()
+        assistantDialog?.dismiss()
         automaticBiometric = null
         cancelBiometricPrompt()
         if (pendingFile == null && pendingReceipt == null && (prefs.contains("pass_hash") || prefs.getBoolean("biometric", false))) {
@@ -152,15 +145,6 @@ open class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    @Deprecated("API callback for microphone permission")
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, permissions, results)
-        if (code == 13) {
-            val callback = pendingAssistantMic
-            pendingAssistantMic = null
-            callback?.invoke(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-        }
-    }
     @Deprecated("API callback for native document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -240,13 +224,19 @@ open class MainActivity : Activity() {
                 pendingMessage?.let { message -> pendingMessage = null; importMessage(message) }
                 if (widgetPending) {
                     widgetPending = false
-                    val request = widgetRequest
-                    widgetRequest = null
-                    if (assistantEnabled()) showAssistant(widgetRequest = request) else go("تنظیمات")
+                    openWidgetTransaction()
                 }
             }
         }
     }
+    private fun openWidgetTransaction() {
+        when {
+            AssistantWidget.isManual(intent) -> chooseAssistantTransaction()
+            assistantEnabled() -> showAssistant(openKeyboard = true)
+            else -> go("تنظیمات")
+        }
+    }
+
     internal fun <T> background(work: () -> T, done: (T) -> Unit) {
         io.execute {
             val result = runCatching { work() }
@@ -345,7 +335,9 @@ open class MainActivity : Activity() {
         }
         root.addView(header)
         if (assistantFromWidget && page == "خانه") {
-            root.addView(action("باز کردن دستیار آفلاین") { showAssistant() })
+            root.addView(action(if (AssistantWidget.isManual(intent)) "ثبت دستی تراکنش" else "باز کردن دستیار آفلاین") {
+                openWidgetTransaction()
+            })
             setContentView(root)
             return
         }

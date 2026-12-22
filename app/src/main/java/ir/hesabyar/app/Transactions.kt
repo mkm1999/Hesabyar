@@ -102,12 +102,16 @@ private fun MainActivity.loanChoice(item: OpenItem) = PersonOption(item.entry.id
 
 internal fun MainActivity.entryForm(
     kind: Kind, previous: Entry? = null, accountId: String = defaultAccount(), personId: String = "",
-    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null, draft: Entry? = null
+    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null, draft: Entry? = null,
+    assistantTiming: AssistantTiming? = null
 ) {
     val old = previous ?: draft
     val form = Form(this)
     val accounts = accountChoices(old?.account.orEmpty())
-    if (accounts.isEmpty() && !kind.canSkipAccount) { toast("ابتدا یک حساب فعال بسازید."); return }
+    if (accounts.isEmpty() && !kind.canSkipAccount && assistantTiming == null) {
+        toast("ابتدا یک حساب فعال بسازید.")
+        return
+    }
     val id = old?.id ?: newId()
     val settlement = kind in setOf(Kind.COLLECT, Kind.REPAY)
     val borrow = kind in setOf(Kind.LEND, Kind.BORROW)
@@ -119,15 +123,15 @@ internal fun MainActivity.entryForm(
                 it.entry.day <= today()
         }
     } else emptyList()
-    if (settlement && refs.isEmpty()) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
+    if (settlement && refs.isEmpty() && assistantTiming == null) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
     val amount = form.field("مبلغ (${currency()})", inputAmount(old?.amount ?: initialAmount), amountInput)
     val selectedAccount = old?.account ?: accountId.ifEmpty(::defaultAccount)
     val (account, skipAccount) = transactionAccount(form, "حساب", accounts, selectedAccount,
         old?.skipAccount == true, allowSkip = kind.canSkipAccount)
     val target = if (kind == Kind.TRANSFER) form.select("حساب مقصد", listOf("" to "انتخاب حساب مقصد") +
         accountChoices(old?.target.orEmpty()), old?.target.orEmpty()) else null
-    val date = form.day("تاریخ", old?.day ?: today())
-    val clock = form.time(old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
+    val date = form.day("تاریخ", if (assistantTiming != null) assistantTiming.day else old?.day ?: today())
+    val clock = form.time(assistantTiming?.minute ?: old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
     val category = if (kind.categoryAllowed) form.select("دسته‌بندی", listOf("" to "بدون دسته‌بندی") + categoryChoices(kind),
         old?.category?.takeIf { ledger.record(it)?.mode == kind.name }.orEmpty()) else null
     val fixedPerson = personId.takeIf { kind.personAllowed && !settlement && it.isNotEmpty() }
@@ -181,6 +185,8 @@ internal fun MainActivity.entryForm(
     }
     form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
+        val selectedDay = requireNotNull(date.value) { "تاریخ تراکنش را انتخاب کنید." }
+        require(clock.value >= 0) { "ساعت تراکنش را انتخاب کنید." }
         require(skipAccount.value || account.value.isNotEmpty()) { "حساب را انتخاب کنید." }
         val linked = ref?.value ?: linkedDraft?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference
         require(ref == null && linkedDraft == null || linked.isNotEmpty()) { "قرض، وام یا هدف مرتبط را انتخاب کنید." }
@@ -198,7 +204,7 @@ internal fun MainActivity.entryForm(
             person != null -> person.value
             else -> old?.person.orEmpty()
         }
-        val entry = Entry(id, kind, value, requireNotNull(date.value), clock.value, account.value,
+        val entry = Entry(id, kind, value, selectedDay, clock.value, account.value,
             target?.value.orEmpty(), selectedPerson, category?.value.orEmpty(), description.text.toString().trim(),
             note.text.toString().trim(), tags.text.toString().trim(), due?.value, linked, partIndex, charge, old?.occurrence,
             skipAccount = skipAccount.value)
