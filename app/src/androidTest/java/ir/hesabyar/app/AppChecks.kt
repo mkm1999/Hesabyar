@@ -580,19 +580,63 @@ class AppChecks : Instrumentation() {
                         val root = assistant.window!!.decorView
                         check(texts(root).any { "نمونه:" in it && "اشخاص" in it })
                         views(root).filterIsInstance<android.widget.EditText>().single().setText(
-                            "خرج مشترک.۴۵۰۰.همکار دستیار.من")
+                            "خرج مشترک.۴۵۰۰.همکار دستیار")
                         check(assistant.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
                         val draftRoot = activity.openModals.last().window!!.decorView
-                        check(texts(draftRoot).containsAll(listOf(contact.detail, "انتخاب تاریخ شمسی", "انتخاب ساعت")))
+                        check(texts(draftRoot).containsAll(listOf(contact.detail, "من", activity.date(today()),
+                            activity.ledger.name(activity.defaultAccount()))))
+                        val time = java.time.LocalTime.now().withSecond(0).withNano(0)
+                        check(listOf(time, time.minusMinutes(1)).any { activity.number(it.toString()) in texts(draftRoot) })
                     }
                     waitForIdleSync()
                     runOnMainSync {
                         val assistantForm = activity.openModals.last()
                         val assistantInputs = views(assistantForm.window!!.decorView).filterIsInstance<android.widget.EditText>()
                         check(activity.parseMoney(assistantInputs.first().text.toString()) == 45_000L)
-                        check(assistantInputs.drop(1).all { it.text.isBlank() })
+                        check(assistantInputs.drop(1).take(2).all { activity.parseMoney(it.text.toString()) == 22_500L })
+                        check(assistantInputs.drop(3).all { it.text.isBlank() })
+                        assistantInputs.first().setText("۶۰۰۰")
+                        check(assistantInputs.drop(1).take(2).all { activity.parseMoney(it.text.toString()) == 30_000L })
                         check(activity.ledger.entries == beforeDraft)
                         assistantForm.dismiss()
+                        val contact = activity.ledger.items(RecordType.PERSON).single { it.detail == "همکار دستیار" }
+                        val account = Record(RecordType.ACCOUNT, name = "حساب دوم آزمون")
+                        val cash = activity.defaultAccount()
+                        val loan = Record(RecordType.LOAN, name = "وام آزمون", amount = 300_000,
+                            quantity = 3, day = PersianDate.shift(today(), 1), account = cash)
+                        val borrowed = Entry(kind = Kind.BORROW, amount = 75_000, account = cash, person = contact.id)
+                        val shared = Entry(kind = Kind.SHARED_EXPENSE, amount = 100_000, account = cash,
+                            shared = SharedExpense("", mapOf("" to 50_000L, contact.id to 50_000L)))
+                        activity.ledger = Ledger(activity.ledger.records + listOf(account, loan), beforeDraft + borrowed + shared)
+
+                        fun inspect(kind: Kind, vararg fields: Pair<PatternField, String>, checkForm: (View) -> Unit) {
+                            activity.openPatternDraft(PatternTransaction(kind, fields.toMap()))
+                            val dialog = activity.openModals.last()
+                            checkForm(dialog.window!!.decorView)
+                            dialog.dismiss()
+                        }
+                        fun amountOf(root: View) = activity.parseMoney(views(root)
+                            .filterIsInstance<android.widget.EditText>().first().text.toString())
+                        inspect(Kind.REPAY, PatternField.PERSON to contact.detail) { root ->
+                            check(amountOf(root) == 75_000L)
+                            check(texts(root).any { contact.detail in it })
+                        }
+                        inspect(Kind.SHARED_RECEIVE, PatternField.PERSON to contact.detail) { root ->
+                            check(amountOf(root) == 50_000L && "دریافت از شخص" in texts(root))
+                        }
+                        inspect(Kind.LOAN_PAY, PatternField.REFERENCE to loan.name) { root ->
+                            check(amountOf(root) == 100_000L && loan.name in texts(root))
+                        }
+                        inspect(Kind.LOAN_DRAW) { root ->
+                            check(texts(root).containsAll(listOf(activity.date(today()), activity.date(PersianDate.shift(today(), 1)),
+                                activity.number("12"), activity.ledger.name(cash))))
+                        }
+                        inspect(Kind.EXPENSE, PatternField.AMOUNT to "۱۳۰۰", PatternField.ACCOUNT to account.name,
+                            PatternField.DATE to "۱۴۰۳/۱/۱", PatternField.TIME to "۰۸:۰۵") { root ->
+                            check(amountOf(root) == 13_000L)
+                            check(texts(root).containsAll(listOf(account.name, activity.date(PersianDate.date(1403, 1, 1)),
+                                activity.number("08:05"))))
+                        }
                     }
                 } finally {
                     runOnMainSync {
@@ -631,6 +675,9 @@ class AppChecks : Instrumentation() {
                     check(ready)
                     runOnMainSync {
                         if (manual) {
+                            val person = Record(RecordType.PERSON, name = "شخص قرض ویجت")
+                            val entry = Entry(kind = Kind.BORROW, amount = 75_000L, account = activity.defaultAccount(), person = person.id)
+                            activity.ledger = Ledger(activity.ledger.records + person, activity.ledger.entries + entry)
                             val list = activity.openModals.last().listView
                             val index = Kind.REPAY.ordinal
                             list.performItemClick(null, index, list.adapter.getItemId(index))
@@ -643,7 +690,8 @@ class AppChecks : Instrumentation() {
                             input.setText("هزینه.۴۵۰۰")
                             check(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
                             val form = activity.openModals.last().window!!.decorView
-                            check(texts(form).containsAll(listOf("هزینه", "انتخاب تاریخ شمسی", "انتخاب ساعت")))
+                            check(texts(form).containsAll(listOf("هزینه", activity.date(today()),
+                                activity.ledger.name(activity.defaultAccount()))))
                             check(activity.parseMoney(views(form).filterIsInstance<android.widget.EditText>()
                                 .first().text.toString()) == 45_000L)
                         } else check(activity.assistantDialog == null)

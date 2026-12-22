@@ -1,8 +1,8 @@
 package ir.hesabyar.app
 
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
-
-internal data class AssistantTiming(val day: Long?, val minute: Int)
 
 internal fun patternDate(raw: String): Long? {
     val (year, month, day) = raw.asciiDigits().split('/').map { it.toIntOrNull() }
@@ -25,17 +25,19 @@ internal fun MainActivity.openPatternDraft(command: PatternTransaction) {
     val kind = command.kind
     fun money(field: PatternField) = runCatching { parseMoney(command[field]) }.getOrDefault(0)
     fun id(type: RecordType, field: PatternField, mode: String? = null) = ledger.patternRecord(type, command[field], mode)
-    val account = id(RecordType.ACCOUNT, PatternField.ACCOUNT)
+    val account = if (command[PatternField.ACCOUNT].isBlank()) defaultAccount() else id(RecordType.ACCOUNT, PatternField.ACCOUNT)
     val amount = money(PatternField.AMOUNT)
+    val now = LocalDateTime.now()
     val time = runCatching { LocalTime.parse(command[PatternField.TIME].asciiDigits().padStart(5, '0')) }.getOrNull()
-    val timing = AssistantTiming(patternDate(command[PatternField.DATE]), time?.let { it.hour * 60 + it.minute } ?: -1)
+        ?: now.toLocalTime()
+    val day = patternDate(command[PatternField.DATE]) ?: now.toLocalDate().toEpochDay()
     val due = patternDate(command[PatternField.DUE])
     val note = command[PatternField.NOTE]
     if (kind == Kind.LOAN_DRAW) {
         val count = command[PatternField.COUNT].asciiDigits().toIntOrNull()?.takeIf { it in 1..360 } ?: 0
         val loan = Record(RecordType.LOAN, name = command[PatternField.NAME], account = account, amount = amount,
-            extra = money(PatternField.FEE), quantity = count, day = due ?: Long.MIN_VALUE, note = note)
-        recordForm(RecordType.LOAN, preset = loan, assistantTiming = timing)
+            extra = money(PatternField.FEE), quantity = count, day = due ?: PersianDate.shift(day, 1), note = note)
+        recordForm(RecordType.LOAN, preset = loan, receivedAt = LocalDate.ofEpochDay(day).atTime(time))
         return
     }
     val person = id(RecordType.PERSON, PatternField.PERSON)
@@ -52,16 +54,18 @@ internal fun MainActivity.openPatternDraft(command: PatternTransaction) {
         }
         SharedExpense(payer, (listOf("", payer) + people).distinct().associateWith { 0L })
     } else null
-    val entry = Entry(kind = kind, amount = amount, day = timing.day ?: today(), minute = timing.minute, account = account,
+    val installment = command[PatternField.INSTALLMENT]
+    val slot = if (installment.isBlank()) -1 else
+        installment.asciiDigits().toIntOrNull()?.takeIf { it in 1..360 }?.minus(1) ?: -2
+    val entry = Entry(kind = kind, amount = amount, day = day, minute = time.hour * 60 + time.minute, account = account,
         target = id(RecordType.ACCOUNT, PatternField.TARGET), person = person,
         category = id(RecordType.CATEGORY, PatternField.CATEGORY, if (kind == Kind.SHARED_EXPENSE) Kind.EXPENSE.name else kind.name),
         description = command[PatternField.DESCRIPTION], note = note, tags = command[PatternField.TAGS], due = due,
-        ref = reference, slot = (command[PatternField.INSTALLMENT].asciiDigits().toIntOrNull()
-            ?.takeIf { it in 1..360 } ?: 0) - 1, shared = shared)
+        ref = reference, slot = slot, shared = shared)
     when {
         kind == Kind.SHARED_EXPENSE -> sharedExpenseForm(draft = entry,
-            draftPayerKnown = payerText == "من" || payer.isNotEmpty(), assistantTiming = timing)
-        kind.sharedSettlement -> sharedSettlementForm(person, draft = entry, assistantTiming = timing)
-        else -> entryForm(kind, draft = entry, assistantTiming = timing)
+            draftPayerKnown = payerText.isEmpty() || payerText == "من" || payer.isNotEmpty())
+        kind.sharedSettlement -> sharedSettlementForm(person, draft = entry)
+        else -> entryForm(kind, draft = entry)
     }
 }

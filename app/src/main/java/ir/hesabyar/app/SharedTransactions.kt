@@ -6,8 +6,7 @@ import android.widget.LinearLayout
 import java.time.LocalTime
 
 internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPerson: String = "", initialAccount: String = defaultAccount(),
-                                            draft: Entry? = null, draftPayerKnown: Boolean = true,
-                                            assistantTiming: AssistantTiming? = null) {
+                                            draft: Entry? = null, draftPayerKnown: Boolean = true) {
     val old = previous ?: draft
     val form = Form(this)
     val existing = old?.shared
@@ -40,7 +39,7 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
     form.layout.addView(accountForm.layout)
     fun showAccount() {
         payerButton.text = payer?.let(name) ?: "انتخاب نشده"
-        accountForm.layout.visibility = if (payer == "" || payer == null && assistantTiming != null) View.VISIBLE else View.GONE
+        accountForm.layout.visibility = if (payer.isNullOrEmpty()) View.VISIBLE else View.GONE
     }
     payerButton.setOnClickListener {
         choosePersonOption("پرداخت‌کننده", participants.map { PersonOption(it, it, name(it)) }, payer.orEmpty()) {
@@ -53,16 +52,13 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
         return equalShares(value, participants)
     }
     fun refreshShares() {
-        if (assistantTiming != null && total.text.isBlank()) return
         val values = calculateShares()
         fields.forEach { (person, input) ->
-            val value = values.getValue(person)
-            val amount = if (assistantTiming != null && value == 0L) "0"
-                else groupFinancialInput(inputAmount(value), prefs.getBoolean("latin", false))
+            val amount = groupFinancialInput(inputAmount(values.getValue(person)), prefs.getBoolean("latin", false))
             if (input.text.toString() != amount) input.setText(amount)
         }
     }
-    fun rebuild(shares: Map<String, String>) {
+    fun rebuild(shares: Map<String, Long>) {
         fields.clear()
         shareForm.layout.removeAllViews()
         participants.forEach { person ->
@@ -71,28 +67,20 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
                 heading.addView(text(name(person), 14, ui.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
                 heading.addView(iconButton(Symbol.CLOSE, "حذف ${name(person)} از خرج") {
                     participants.remove(person)
-                    if (payer == person) { payer = if (draft == null) "" else null; showAccount() }
+                    if (payer == person) { payer = ""; showAccount() }
                     refreshParticipants()
                 })
                 shareForm.layout.addView(heading)
             }
-            fields[person] = shareForm.field("سهم ${name(person)} (${currency()})", shares[person].orEmpty(), amountInput)
+            fields[person] = shareForm.field("سهم ${name(person)} (${currency()})", inputAmount(shares.getValue(person)), amountInput)
         }
     }
-    refreshParticipants = {
-        rebuild(if (assistantTiming != null) fields.mapValues { it.value.text.toString() }
-            else calculateShares().mapValues { inputAmount(it.value) })
-    }
-    if (assistantTiming == null) {
-        total.onEdit(::refreshShares)
-        rebuild((existing?.shares ?: calculateShares()).mapValues { inputAmount(it.value) })
-    } else {
-        form.layout.addView(action("تقسیم مساوی") { refreshShares() })
-        rebuild(emptyMap())
-    }
+    refreshParticipants = { rebuild(calculateShares()) }
+    total.onEdit(::refreshShares)
+    rebuild(previous?.shared?.shares ?: calculateShares())
     showAccount()
-    val date = form.day("تاریخ", if (assistantTiming != null) assistantTiming.day else old?.day ?: today())
-    val time = form.time(assistantTiming?.minute ?: old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
+    val date = form.day("تاریخ", old?.day ?: today())
+    val time = form.time(old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
     val category = form.select("دسته‌بندی", listOf("" to "بدون دسته‌بندی") + categoryChoices(Kind.EXPENSE), old?.category.orEmpty())
     val description = form.field("شرح", old?.description.orEmpty())
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
@@ -102,8 +90,6 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
         val value = parseMoney(total.text.toString())
         require(value > 0) { "مبلغ کل باید مثبت باشد." }
         val selectedDay = requireNotNull(date.value) { "تاریخ تراکنش را انتخاب کنید." }
-        require(time.value >= 0) { "ساعت تراکنش را انتخاب کنید." }
-        require(assistantTiming == null || fields.values.none { it.text.isBlank() }) { "سهم هر نفر را وارد کنید." }
         val shares = fields.mapValues { (_, input) ->
             parseMoney(input.text.toString().ifBlank { "0" })
         }
@@ -123,7 +109,7 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
 }
 
 internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry? = null, initialAccount: String = defaultAccount(),
-                                               draft: Entry? = null, assistantTiming: AssistantTiming? = null) {
+                                               draft: Entry? = null) {
     val old = previous ?: draft
     val form = Form(this)
     val id = old?.id ?: newId()
@@ -142,12 +128,22 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
         val choices = if (draft == null) options else listOf(PersonOption("", "", "انتخاب نشده")) + options
         personSelect(form, "شخص مرتبط", choices, personId) { choosePerson(it) }
     } else line(form.layout, "شخص مرتبط", ledger.personName(personId))
+    val initialDirection = old?.kind ?: if (balance > 0) Kind.SHARED_RECEIVE else Kind.SHARED_PAY
+    fun payable(balance: Long, kind: Kind) =
+        if (kind == Kind.SHARED_RECEIVE && balance > 0 || kind == Kind.SHARED_PAY && balance < 0) kotlin.math.abs(balance) else 0
+    var directionChanged: (Kind) -> Unit = {}
     val direction = form.select("نوع تسویه", listOf(Kind.SHARED_PAY to "پرداخت به شخص", Kind.SHARED_RECEIVE to "دریافت از شخص"),
-        old?.kind ?: if (balance > 0) Kind.SHARED_RECEIVE else Kind.SHARED_PAY)
-    val amount = form.field("مبلغ تسویه (${currency()})", inputAmount(old?.amount ?: kotlin.math.abs(balance)), amountInput)
+        initialDirection) { directionChanged(it) }
+    val suggested = payable(balance, initialDirection)
+    val presetAmount = old?.amount?.takeIf { it > 0 }
+    val amount = form.field("مبلغ تسویه (${currency()})", inputAmount(presetAmount ?: suggested), amountInput)
+    val suggestAmount = amountSuggestion(amount, suggested.takeIf { presetAmount == null })
     val (account, skipAccount) = transactionAccount(form, "حساب", accountChoices(old?.account.orEmpty()),
         old?.account ?: initialAccount, old?.skipAccount == true)
-    val day = form.day("تاریخ", if (assistantTiming != null) assistantTiming.day else chosenDay)
+    val day = form.day("تاریخ", chosenDay)
+    directionChanged = { kind ->
+        if (draft != null) suggestAmount(payable(balanceFor(selectedPerson, day.value ?: chosenDay), kind))
+    }
     choosePerson = { person ->
         if (selectedPerson != person) {
             selectedPerson = person
@@ -155,10 +151,10 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
             if (draft == null) {
                 direction.value = if (current > 0) Kind.SHARED_RECEIVE else Kind.SHARED_PAY
                 amount.setText(inputAmount(kotlin.math.abs(current)))
-            }
+            } else suggestAmount(payable(current, direction.value))
         }
     }
-    val time = form.time(assistantTiming?.minute ?: old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
+    val time = form.time(old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
     form.show(if (previous == null) "تسویهٔ حساب مشترک" else "ویرایش تسویهٔ مشترک") {
         require(selectedPerson.isNotEmpty()) { "شخص مرتبط با تسویه را انتخاب کنید." }
@@ -166,7 +162,6 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
         require(value > 0) { "مبلغ تسویه باید مثبت باشد." }
         require(skipAccount.value || account.value.isNotEmpty()) { "حساب پرداخت یا دریافت را انتخاب کنید." }
         val date = requireNotNull(day.value) { "تاریخ تراکنش را انتخاب کنید." }
-        require(time.value >= 0) { "ساعت تراکنش را انتخاب کنید." }
         val current = balanceFor(selectedPerson, date)
         val entry = Entry(id = id, kind = direction.value, amount = value, account = account.value, day = date, minute = time.value,
             person = selectedPerson, note = note.text.toString().trim(), skipAccount = skipAccount.value)

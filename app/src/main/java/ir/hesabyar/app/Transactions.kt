@@ -102,36 +102,40 @@ private fun MainActivity.loanChoice(item: OpenItem) = PersonOption(item.entry.id
 
 internal fun MainActivity.entryForm(
     kind: Kind, previous: Entry? = null, accountId: String = defaultAccount(), personId: String = "",
-    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null, draft: Entry? = null,
-    assistantTiming: AssistantTiming? = null
+    reference: String = "", initialAmount: Long = 0, slot: Int = -1, copyImage: ByteArray? = null, draft: Entry? = null
 ) {
     val old = previous ?: draft
     val form = Form(this)
     val accounts = accountChoices(old?.account.orEmpty())
-    if (accounts.isEmpty() && !kind.canSkipAccount && assistantTiming == null) {
+    if (accounts.isEmpty() && !kind.canSkipAccount) {
         toast("ابتدا یک حساب فعال بسازید.")
         return
     }
     val id = old?.id ?: newId()
     val settlement = kind in setOf(Kind.COLLECT, Kind.REPAY)
     val borrow = kind in setOf(Kind.LEND, Kind.BORROW)
+    val relatedPerson = draft?.person ?: personId
     val refs = if (settlement) {
         ledger.openItems(Long.MAX_VALUE).filter {
             (if (kind == Kind.COLLECT) it.entry.kind == Kind.LEND else it.entry.kind == Kind.BORROW) &&
-                ((draft?.person ?: personId).isEmpty() || it.entry.person == (draft?.person ?: personId)) &&
+                (relatedPerson.isEmpty() || it.entry.person == relatedPerson) &&
                 (it.remaining > 0 || it.entry.id == old?.ref) &&
                 it.entry.day <= today()
         }
     } else emptyList()
-    if (settlement && refs.isEmpty() && assistantTiming == null) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
-    val amount = form.field("مبلغ (${currency()})", inputAmount(old?.amount ?: initialAmount), amountInput)
+    if (settlement && refs.isEmpty()) { toast("ابتدا قرض مربوط را ثبت کنید."); return }
+    val selectedRef = refs.firstOrNull { it.entry.id == old?.ref || it.entry.id == reference }
+        ?: refs.firstOrNull().takeIf { draft == null || relatedPerson.isNotEmpty() }
+    val defaultSettlement = selectedRef?.remaining?.takeIf { draft != null && draft.amount == 0L }
+    val amount = form.field("مبلغ (${currency()})", inputAmount(defaultSettlement ?: old?.amount ?: initialAmount), amountInput)
+    val suggestAmount = amountSuggestion(amount, defaultSettlement)
     val selectedAccount = old?.account ?: accountId.ifEmpty(::defaultAccount)
     val (account, skipAccount) = transactionAccount(form, "حساب", accounts, selectedAccount,
         old?.skipAccount == true, allowSkip = kind.canSkipAccount)
     val target = if (kind == Kind.TRANSFER) form.select("حساب مقصد", listOf("" to "انتخاب حساب مقصد") +
         accountChoices(old?.target.orEmpty()), old?.target.orEmpty()) else null
-    val date = form.day("تاریخ", if (assistantTiming != null) assistantTiming.day else old?.day ?: today())
-    val clock = form.time(assistantTiming?.minute ?: old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
+    val date = form.day("تاریخ", old?.day ?: today())
+    val clock = form.time(old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
     val category = if (kind.categoryAllowed) form.select("دسته‌بندی", listOf("" to "بدون دسته‌بندی") + categoryChoices(kind),
         old?.category?.takeIf { ledger.record(it)?.mode == kind.name }.orEmpty()) else null
     val fixedPerson = personId.takeIf { kind.personAllowed && !settlement && it.isNotEmpty() }
@@ -139,11 +143,11 @@ internal fun MainActivity.entryForm(
     val person = if (kind.personAllowed && !settlement && fixedPerson == null)
         personSelect(form, "شخص مرتبط", listOf(PersonOption("", "", "انتخاب نشده")) + personOptions(),
             old?.person.orEmpty()) else null
-    val ref = if (settlement) personSelect(form, "قرض مرتبط",
-        (if (draft == null) emptyList() else listOf(PersonOption("", "", "انتخاب نشده"))) + refs.map {
+    val ref = if (settlement) personSelect(form, "قرض مرتبط", refs.map {
         loanChoice(it).let { option -> option.copy(title = "${option.title} · ${option.subtitle}", subtitle = "") }
-    }, old?.ref?.takeIf { id -> refs.any { it.entry.id == id } } ?:
-        if (draft != null) "" else reference.ifEmpty { refs.first().entry.id }) else null
+    }, selectedRef?.entry?.id.orEmpty(), placeholder = "انتخاب قرض") { refId ->
+        if (draft != null) refs.firstOrNull { it.entry.id == refId }?.let { suggestAmount(it.remaining) }
+    } else null
     var linkedDraft: Selection<String>? = null
     var draftSlot: Selection<Int>? = null
     if (draft != null && kind in setOf(Kind.GOAL_IN, Kind.GOAL_OUT, Kind.LOAN_PAY)) {
@@ -153,9 +157,13 @@ internal fun MainActivity.entryForm(
         fun installments(loanId: String, selected: Int) {
             installment.layout.removeAllViews()
             val parts = ledger.record(loanId)?.let(ledger::loanSchedule).orEmpty().filter { it.remaining > 0 }
+            val part = if (selected == -1) parts.firstOrNull() else parts.firstOrNull { it.index == selected }
+            suggestAmount(part?.remaining ?: 0L)
             draftSlot = installment.select("شمارهٔ قسط", listOf(-1 to "انتخاب نشده") +
                 parts.map { it.index to "${number((it.index + 1).toString())} · ${money(it.remaining)}" },
-                selected.takeIf { value -> parts.any { it.index == value } } ?: -1)
+                part?.index ?: -1) { index ->
+                suggestAmount(parts.firstOrNull { it.index == index }?.remaining ?: 0L)
+            }
         }
         linkedDraft = form.select(if (isLoan) "وام" else "هدف",
             listOf("" to "انتخاب نشده") + options.map { it.id to it.name }, draft.ref) {
@@ -186,7 +194,6 @@ internal fun MainActivity.entryForm(
     form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
         val selectedDay = requireNotNull(date.value) { "تاریخ تراکنش را انتخاب کنید." }
-        require(clock.value >= 0) { "ساعت تراکنش را انتخاب کنید." }
         require(skipAccount.value || account.value.isNotEmpty()) { "حساب را انتخاب کنید." }
         val linked = ref?.value ?: linkedDraft?.value ?: old?.ref?.takeIf { old.kind == kind } ?: reference
         require(ref == null && linkedDraft == null || linked.isNotEmpty()) { "قرض، وام یا هدف مرتبط را انتخاب کنید." }

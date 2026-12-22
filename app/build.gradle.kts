@@ -9,8 +9,8 @@ android {
         applicationId = "ir.hesabyar.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.4.1"
+        versionCode = 17
+        versionName = "1.4.2"
         testInstrumentationRunner = "ir.hesabyar.app.AppChecks"
     }
     compileOptions {

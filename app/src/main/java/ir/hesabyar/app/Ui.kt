@@ -397,14 +397,10 @@ internal class Form(private val host: MainActivity) {
     }
     fun time(initial: Int): Selection<Int> {
         val selected = Selection(initial)
-        fun timeLabel() = if (selected.value < 0) "انتخاب ساعت" else
-            host.number("%02d:%02d".format(java.util.Locale.ROOT, selected.value / 60, selected.value % 60))
+        fun timeLabel() = host.number("%02d:%02d".format(java.util.Locale.ROOT, selected.value / 60, selected.value % 60))
         label("ساعت")
         val button = host.action(timeLabel()) {}
-        button.setOnClickListener {
-            val start = selected.value.takeIf { it >= 0 } ?: java.time.LocalTime.now().let { it.hour * 60 + it.minute }
-            host.pickTime(start) { selected.value = it; button.text = timeLabel() }
-        }
+        button.setOnClickListener { host.pickTime(selected.value) { selected.value = it; button.text = timeLabel() } }
         layout.addView(button)
         host.space(layout)
         return selected
@@ -427,6 +423,17 @@ internal class Selection<T>(initial: T, private val update: (T) -> Unit = {}) {
             update(value)
         }
 }
+internal fun MainActivity.amountSuggestion(input: EditText, initial: Long? = null): (Long) -> Unit {
+    var previous = initial
+    return { amount ->
+        val current = input.text.toString()
+        if (current.isBlank() || previous != null && runCatching { parseMoney(current) }.getOrNull() == previous) {
+            input.setText(inputAmount(amount))
+            previous = amount
+        }
+    }
+}
+
 internal fun MainActivity.transactionAccount(
     form: Form, label: String, accounts: List<Pair<String, String>>, selected: String,
     skip: Boolean, allowSkip: Boolean = true
