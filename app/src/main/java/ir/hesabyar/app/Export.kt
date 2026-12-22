@@ -80,34 +80,46 @@ internal fun MainActivity.chooseExport(report: ReportData) {
             }
         }
     }
-    val transactions = sequence {
-        yield(listOf("تاریخ شمسی", "ساعت", "نوع", "مبلغ ریال", "حساب", "مقصد", "شخص", "دسته", "شرح", "یادداشت", "برچسب", "هزینه ريالی", "پرداخت‌کنندهٔ مشترک", "سهم افراد ریال"))
-        val entries = if (currentReport == 10) report.rows.sortedByDescending(Entry::expense) else report.rows
-        for (e in entries) {
-            yield(listOf(PersianDate.format(e.day), "%02d:%02d".format(java.util.Locale.ROOT, e.minute / 60, e.minute % 60),
-                e.kind.title, e.amount, exportedLedger.name(e.account), exportedLedger.name(e.target),
-                e.people.joinToString("، ", transform = exportedLedger::personName),
-                exportedLedger.name(e.category), e.description, e.note, e.tags, e.expense,
-                e.shared?.let { if (it.payer.isEmpty()) "من" else exportedLedger.personName(it.payer) }.orEmpty(),
-                e.shared?.shares?.entries?.joinToString("، ") { (id, share) ->
-                    "${if (id.isEmpty()) "من" else exportedLedger.personName(id)}: $share"
-                }.orEmpty()))
-        }
+    val entries = if (currentReport == 10) report.rows.sortedByDescending(Entry::expense) else report.rows
+    chooseFileExport("خروجی گزارش", label, "HesabYar", summary, transactionRows(exportedLedger, entries), "فایل گزارش ذخیره شد.")
+}
+
+internal fun MainActivity.chooseTransactionExport(entries: List<Entry>) {
+    chooseFileExport("خروجی تراکنش‌ها", "فهرست تراکنش‌ها", "HesabYar-transactions", emptyList(),
+        transactionRows(ledger, entries), "فایل تراکنش‌ها ذخیره شد.")
+}
+
+private fun transactionRows(ledger: Ledger, entries: List<Entry>): Sequence<List<Any>> = sequence {
+    yield(listOf("تاریخ شمسی", "ساعت", "نوع", "مبلغ ریال", "حساب", "مقصد", "شخص", "دسته", "شرح", "یادداشت", "برچسب", "هزینه ريالی", "پرداخت‌کنندهٔ مشترک", "سهم افراد ریال"))
+    for (e in entries) {
+        yield(listOf(PersianDate.format(e.day), "%02d:%02d".format(java.util.Locale.ROOT, e.minute / 60, e.minute % 60),
+            e.kind.title, e.amount, ledger.name(e.account), ledger.name(e.target),
+            e.people.joinToString("، ", transform = ledger::personName),
+            ledger.name(e.category), e.description, e.note, e.tags, e.expense,
+            e.shared?.let { if (it.payer.isEmpty()) "من" else ledger.personName(it.payer) }.orEmpty(),
+            e.shared?.shares?.entries?.joinToString("، ") { (id, share) ->
+                "${if (id.isEmpty()) "من" else ledger.personName(id)}: $share"
+            }.orEmpty()))
     }
-    modal("خروجی گزارش با مبالغ کامل")
+}
+
+private fun MainActivity.chooseFileExport(title: String, label: String, filePrefix: String,
+    summary: List<List<Any>>, transactions: Sequence<List<Any>>, savedMessage: String) {
+    modal("$title با مبالغ کامل")
         .setItems(ExportFormat.entries.map(ExportFormat::title).toTypedArray()) { _, which ->
             val format = ExportFormat.entries[which]
             val day = PersianDate.format(today()).replace('/', '-')
-            openFile(true, format.mime, "HesabYar-$day.${format.extension}") { uri ->
+            openFile(true, format.mime, "$filePrefix-$day.${format.extension}") { uri ->
                 background({
                     requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { output ->
                         when (format) {
-                            ExportFormat.CSV -> writeCsv(output, summary.asSequence() + sequenceOf(emptyList()) + transactions)
+                            ExportFormat.CSV -> writeCsv(output, if (summary.isEmpty()) transactions
+                                else summary.asSequence() + sequenceOf(emptyList()) + transactions)
                             ExportFormat.EXCEL -> writeExcel(output, summary.asSequence(), transactions)
                             ExportFormat.PDF -> writePdf(output, label, summary.asSequence(), transactions)
                         }
                     }
-                }) { toast("فایل گزارش ذخیره شد.") }
+                }) { toast(savedMessage) }
             }
         }.showRtl()
 }

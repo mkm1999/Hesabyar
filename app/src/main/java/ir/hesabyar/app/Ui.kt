@@ -294,7 +294,6 @@ internal fun MainActivity.modal(title: String): AlertDialog.Builder {
     return AlertDialog.Builder(this).setCustomTitle(header)
 }
 internal fun AlertDialog.showRtl(): AlertDialog = apply {
-    window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     show()
     window?.let { dialogWindow ->
         val decor = dialogWindow.decorView

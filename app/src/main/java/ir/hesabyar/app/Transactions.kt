@@ -14,11 +14,15 @@ internal fun MainActivity.showEntries(newFilter: EntryFilter) {
     go("تراکنش‌ها")
 }
 internal fun MainActivity.transactions() {
+    val rows = filter.apply(ledger)
     body.addView(pair(action("＋  تراکنش جدید", true) { chooseTransaction() }, action("جستجو و فیلتر") {
         filterForm(filter) { showEntries(it) }
     }))
+    if (rows.isNotEmpty()) {
+        space(body, 6)
+        body.addView(action("خروجی تراکنش‌ها") { chooseTransactionExport(rows) })
+    }
     space(body)
-    val rows = filter.apply(ledger)
     title(body, "${number(rows.size.toString())} تراکنش")
     val chips = listOf(filter.query, filter.kind?.title.orEmpty(), ledger.name(filter.account),
         ledger.name(filter.category), filter.from?.let(::date).orEmpty(), filter.to?.let(::date).orEmpty(),
@@ -256,7 +260,17 @@ internal fun MainActivity.entryDetail(entry: Entry) {
             adjustViewBounds = true
             setImageBitmap(BitmapFactory.decodeByteArray(image, 0, image.size))
             contentDescription = "تصویر رسید"
+            setOnLongClickListener {
+                val day = PersianDate.format(entry.day).replace('/', '-')
+                openFile(true, "image/jpeg", "HesabYar-receipt-$day.jpg") { uri ->
+                    background({
+                        requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(image) }
+                    }) { toast("تصویر رسید ذخیره شد.") }
+                }
+                true
+            }
         })
+        title(sheet, "برای ذخیره، تصویر را لمس کنید و نگه دارید.")
     }
     if (entry.occurrence?.startsWith("cheque:") != true && entry.kind != Kind.LOAN_DRAW) {
         space(sheet)
