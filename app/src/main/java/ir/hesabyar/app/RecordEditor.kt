@@ -7,7 +7,6 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
                                     receivedAt: LocalDateTime? = null) {
     val old = previous ?: preset ?: Record(type, name = "", day = if (type == RecordType.BUDGET) budgetMonth else today())
     val form = Form(this)
-    val receipt = if (type == RecordType.LOAN && previous == null) ReceiptField(this, form) else null
     val name = form.field("نام", old.name)
     val currentKinds = listOf(Kind.EXPENSE.name to Kind.EXPENSE.title, Kind.INCOME.name to Kind.INCOME.title)
     val mode = when (type) {
@@ -77,6 +76,7 @@ internal fun MainActivity.recordForm(type: RecordType, previous: Record? = null,
         "کهربایی", "قرمز", "زیتونی").mapIndexed { index, label -> index to label }, old.color) else null
     val icon = if (color != null) form.select("آیکون", recordIcons, old.icon.ifEmpty { "●" }) else null
     val note = form.field("یادداشت", old.note, multiline = true)
+    val receipt = if (type == RecordType.LOAN && previous == null) ReceiptField(this, form) else null
     form.show(if (previous == null) "ثبت · ${sectionTitle(type)}" else "ویرایش · ${previous.name}") {
         val d = day?.value ?: old.day
         val receivedOn = receiptDay?.value ?: today()

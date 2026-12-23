@@ -115,13 +115,22 @@ internal fun readReceipt(context: Context, uri: Uri): ByteArray {
 }
 
 internal fun MainActivity.openFile(create: Boolean, mime: String, name: String = "", callback: (Uri) -> Unit) {
-    pendingFile = callback
-    @Suppress("DEPRECATION")
-    startActivityForResult(Intent(if (create) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
+    openPicker(Intent(if (create) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
         type = mime
         addCategory(Intent.CATEGORY_OPENABLE)
         if (create) putExtra(Intent.EXTRA_TITLE, name)
-    }, 12)
+    }, callback)
+}
+
+internal fun MainActivity.openPicker(intent: Intent, callback: (Uri) -> Unit) {
+    pendingFile = callback
+    try {
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, 12)
+    } catch (error: android.content.ActivityNotFoundException) {
+        pendingFile = null
+        throw error
+    }
 }
 
 internal fun MainActivity.settings() {

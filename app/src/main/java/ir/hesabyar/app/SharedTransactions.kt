@@ -14,7 +14,6 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
     val participants = (existing?.shares?.keys?.toList() ?: listOfNotNull("", initialPerson.takeIf(String::isNotEmpty))).toMutableList()
     val name: (String) -> String = { if (it.isEmpty()) "من" else ledger.personName(it) }
     var payer = if (draft != null && !draftPayerKnown) null else existing?.payer.orEmpty()
-    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     val total = form.field("مبلغ کل (${currency()})", inputAmount(old?.amount ?: 0), amountInput)
     val participantsPanel = column()
     form.layout.addView(participantsPanel)
@@ -85,6 +84,7 @@ internal fun MainActivity.sharedExpenseForm(previous: Entry? = null, initialPers
     val category = form.select("دسته‌بندی", listOf("" to "بدون دسته‌بندی") + categoryChoices(Kind.EXPENSE), old?.category.orEmpty())
     val description = form.field("شرح", old?.description.orEmpty())
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     form.show(if (previous == null) Kind.SHARED_EXPENSE.title else "ویرایش خرج مشترک") {
         require(participants.size > 1) { "دست‌کم یک نفر را به خرج اضافه کنید." }
         val selectedPayer = requireNotNull(payer) { "پرداخت‌کننده را انتخاب کنید." }
@@ -117,7 +117,6 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
     val form = Form(this)
     val id = old?.id ?: newId()
     val chosenDay = old?.day ?: today()
-    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     var selectedPerson = personId
     fun balanceFor(person: String, day: Long) = ledger.sharedBalances(day, previous?.id)[person] ?: 0
     val balance = balanceFor(personId, chosenDay)
@@ -160,6 +159,7 @@ internal fun MainActivity.sharedSettlementForm(personId: String, previous: Entry
     }
     val time = form.time(old?.minute ?: LocalTime.now().let { it.hour * 60 + it.minute })
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true)
     form.show(if (previous == null) "تسویهٔ حساب مشترک" else "ویرایش تسویهٔ مشترک") {
         require(selectedPerson.isNotEmpty()) { "شخص مرتبط با تسویه را انتخاب کنید." }
         val value = parseMoney(amount.text.toString())

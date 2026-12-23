@@ -130,7 +130,6 @@ internal fun MainActivity.entryForm(
     val selectedRef = refs.firstOrNull { it.entry.id == old?.ref || it.entry.id == reference }
         ?: refs.firstOrNull().takeIf { draft == null || relatedPerson.isNotEmpty() }
     val defaultSettlement = selectedRef?.remaining?.takeIf { draft != null && draft.amount == 0L }
-    val receipt = ReceiptField(this, form, existing = previous?.receipt == true, initial = copyImage)
     val amount = form.field("مبلغ (${currency()})", inputAmount(defaultSettlement ?: old?.amount ?: initialAmount), amountInput)
     val suggestAmount = amountSuggestion(amount, defaultSettlement)
     val selectedAccount = old?.account ?: accountId.ifEmpty(::defaultAccount)
@@ -182,6 +181,7 @@ internal fun MainActivity.entryForm(
     val description = form.field("شرح", old?.description.orEmpty())
     val note = form.field("یادداشت", old?.note.orEmpty(), multiline = true)
     val tags = form.field("برچسب‌ها", old?.tags.orEmpty())
+    val receipt = ReceiptField(this, form, existing = previous?.receipt == true, initial = copyImage)
     form.show(if (previous == null) kind.title else "ویرایش ${kind.title}") {
         val value = parseMoney(amount.text.toString())
         val selectedDay = requireNotNull(date.value) { "تاریخ تراکنش را انتخاب کنید." }

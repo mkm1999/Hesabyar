@@ -759,8 +759,7 @@ class AppChecks : Instrumentation() {
                                 activity.openModals.any { it.listView?.count == Kind.entries.size }
                             } else activity.assistantDialog?.isShowing == true)
                     }
-                    val pick = addMonitor(android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
+                    val pick = addMonitor(android.content.IntentFilter(receiptPickerAction()).apply {
                         addDataType("image/*")
                     },
                         ActivityResult(Activity.RESULT_OK, Intent().setData(android.net.Uri.fromFile(fixture))), true)
@@ -773,7 +772,7 @@ class AppChecks : Instrumentation() {
                             val fields = views(root).filterIsInstance<android.widget.EditText>().toList()
                             fields.first { it.hint.toString().startsWith("مبلغ (") }.setText("1200")
                             fields.first { it.hint == "شرح" }.setText(description)
-                            clickText(root, "افزودن تصویر رسید")
+                            check(receiptButton(root).performClick())
                         }
                         check(pick.hits == 1)
                         requireNotNull(shown)
@@ -835,6 +834,73 @@ class AppChecks : Instrumentation() {
                 outputFile.delete()
             }
         }
+        case("دکمهٔ رسید در انتهای همهٔ فرم‌ها و باز شدن آلبوم تصاویر") {
+            val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            try {
+                awaitUi { activity.unlocked && activity.ledger.records.isNotEmpty() }
+                val person = Record(RecordType.PERSON, name = "شخص آزمون آلبوم")
+                val account = activity.defaultAccount()
+                runOnMainSync {
+                    val loans = listOf(Kind.LEND, Kind.BORROW).map {
+                        Entry(kind = it, amount = 100_000, account = account, person = person.id)
+                    }
+                    activity.ledger = Ledger(activity.ledger.records + person, activity.ledger.entries + loans)
+                }
+                val action = receiptPickerAction()
+                val pickerPackage = android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(
+                    "cmd package resolve-activity --brief -a $action -t image/*"
+                )).bufferedReader().use { reader ->
+                    reader.readLines().last { '/' in it }.substringBefore('/')
+                }
+                check(!pickerPackage.contains("documentsui"))
+                fun inspect(label: String, open: () -> Unit) {
+                    lateinit var dialog: android.app.AlertDialog
+                    lateinit var pick: TextView
+                    runOnMainSync {
+                        open()
+                        dialog = activity.openModals.last()
+                        pick = receiptButton(dialog.window!!.decorView)
+                    }
+                    awaitUi { pick.height > 0 }
+                    runOnMainSync {
+                        pick.requestRectangleOnScreen(android.graphics.Rect(0, 0, pick.width, pick.height), true)
+                    }
+                    awaitUi {
+                        val visible = android.graphics.Rect()
+                        pick.getGlobalVisibleRect(visible) && visible.height() == pick.height
+                    }
+                    runOnMainSync { check(pick.performClick()) }
+                    awaitCondition { uiAutomation.rootInActiveWindow?.packageName?.toString() == pickerPackage }
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand("input keyevent 4"))
+                        .use { it.readBytes() }
+                    awaitUi { activity.pendingFile == null && dialog.window!!.decorView.hasWindowFocus() }
+                    runOnMainSync { dialog.dismiss() }
+                    output.appendLine("  آلبوم تأیید شد · $label")
+                }
+                Kind.entries.forEach { kind ->
+                    inspect(kind.title) { activity.openPatternDraft(PatternTransaction(kind)) }
+                }
+                inspect("ثبت دستی وام") { activity.recordForm(RecordType.LOAN) }
+                val expense = Entry(kind = Kind.EXPENSE, amount = 10_000, account = account)
+                inspect("ویرایش تراکنش") { activity.entryForm(Kind.EXPENSE, previous = expense) }
+                inspect("ویرایش خرج مشترک") {
+                    activity.sharedExpenseForm(expense.copy(kind = Kind.SHARED_EXPENSE,
+                        shared = SharedExpense("", mapOf("" to 5_000L, person.id to 5_000L))))
+                }
+                inspect("ویرایش تسویهٔ مشترک") {
+                    activity.sharedSettlementForm(person.id, expense.copy(kind = Kind.SHARED_PAY, person = person.id))
+                }
+                inspect("ثبت وصول چک") {
+                    activity.chooseChequeClearance(Record(RecordType.CHEQUE, name = "چک آزمون", mode = chequeModes[1], account = account))
+                    val list = activity.openModals.last().listView
+                    check(list.performItemClick(null, 1, list.adapter.getItemId(1)))
+                }
+                inspect("پیوست از جزئیات تراکنش") {
+                    activity.entryDetail(expense)
+                    clickText(activity.openModals.last().window!!.decorView, "افزودن تصویر رسید")
+                }
+            } finally { runOnMainSync { activity.finish() } }
+        }
         output.appendLine("$count checks, $failed failures")
         finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", "\n$output")
@@ -842,13 +908,32 @@ class AppChecks : Instrumentation() {
     }
 
     private fun awaitUi(predicate: () -> Boolean) {
-        repeat(150) {
+        awaitCondition {
             var ready = false
             runOnMainSync { ready = predicate() }
-            if (ready) return
+            ready
+        }
+    }
+
+    private fun awaitCondition(predicate: () -> Boolean) {
+        repeat(150) {
+            if (predicate()) return
             Thread.sleep(40)
         }
         error("UI or file operation did not complete")
+    }
+
+    private fun receiptPickerAction(): String {
+        val sdk = android.os.Build.VERSION.SDK_INT
+        return if (sdk >= 33 || sdk >= 30 && android.os.ext.SdkExtensions.getExtensionVersion(30) >= 2)
+            android.provider.MediaStore.ACTION_PICK_IMAGES else Intent.ACTION_PICK
+    }
+
+    private fun receiptButton(root: View): TextView {
+        val pick = views(root).filterIsInstance<TextView>().single { it.text == "افزودن تصویر رسید" }
+        val fields = pick.parent as ViewGroup
+        check(fields.getChildAt(fields.childCount - 1) === pick)
+        return pick
     }
 
     private fun clickText(root: View, label: String) {
